@@ -389,9 +389,9 @@ by interface name. Each Link retains its own subnet routes. Removing the chosen
 Link or revoking its adjacency lets another committed Link take over; control
 session loss alone preserves the choice.
 
-Fabric 0.7.1 requires Babel 0.8.1 for declarative import/announcement and
-per-view filter support. `tests/babel-revision` pins the compatible source
-commit used by CI and the VM wrappers. Older binaries reject these fields.
+Fabric uses the import, announcement and per-view filters introduced in
+Babel 0.8.1. CI and the VM wrappers pin Babel 0.8.2 in `tests/babel-revision`
+for correct withdrawal and failover between exits that advertise the same prefix.
 Babel defaults to clear
 on normal exit and a 240-second startup recovery window after a crash. It adopts
 old owned IPv4/IPv6 routes until fresh routes confirm them or their original
