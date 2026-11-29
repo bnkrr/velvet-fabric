@@ -2,6 +2,7 @@ package recovery
 
 import (
 	"errors"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -89,5 +90,54 @@ func TestOtherNamespaceIsNeverRetired(t *testing.T) {
 	}
 	if err := tracker.Check(time.Now(), func(State) error { t.Fatal("foreign namespace cleaned"); return nil }); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestSteadyHeartbeatAndCrashDeadline(t *testing.T) {
+	t0 := time.Now().UTC().Truncate(time.Second)
+	d := &reconcile.DesiredState{UUID: uuid.New(), FabricTableID: 20000}
+	tracker := Tracker{Path: filepath.Join(t.TempDir(), "state"), heartbeat: filepath.Join(t.TempDir(), "heart"), Window: time.Minute, Stable: time.Second, boot: "current"}
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(tracker.Begin(d, t0))
+	must(tracker.Progress(t0, true))
+	must(tracker.Progress(t0.Add(time.Second), true))
+	start, err := os.Stat(tracker.Path)
+	must(err)
+	last := t0.Add(30 * time.Second)
+	must(tracker.Progress(last, true))
+	must(tracker.UpdateDesired(d))
+	end, err := os.Stat(tracker.Path)
+	must(err)
+	if !os.SameFile(start, end) || !start.ModTime().Equal(end.ModTime()) {
+		t.Fatal("steady progress rewrote recovery state")
+	}
+	beat, err := os.Stat(tracker.heartbeat)
+	must(err)
+	if !beat.ModTime().Equal(last) {
+		t.Fatal("missing last confirmed progress", beat.ModTime())
+	}
+	restarted := tracker
+	must(restarted.Begin(d, last.Add(10*time.Second)))
+	must(restarted.Progress(last.Add(15*time.Second), true))
+	must(restarted.Begin(d, last.Add(25*time.Second)))
+	foreign := tracker
+	foreign.boot = "other boot"
+	must(foreign.Check(last.Add(time.Hour), func(State) error { t.Fatal("new boot retired old kernel resources"); return nil }))
+	must(restarted.Check(last.Add(time.Minute-time.Second), func(State) error { t.Fatal("too early"); return nil }))
+	calls := 0
+	must(restarted.Check(last.Add(time.Minute), func(s State) error {
+		calls++
+		if !s.FailureSince.Equal(last) {
+			t.Fatal(s.FailureSince)
+		}
+		return nil
+	}))
+	if calls != 1 {
+		t.Fatal("restart extended deadline")
 	}
 }

@@ -18,7 +18,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// A persistent launch description lets systemd start Babel without Fabric.
+// A persistent launch description lets the service manager start Babel without Fabric.
 type serviceRecord struct {
 	Plan      reconcile.BabelPlan
 	PID       int
@@ -74,7 +74,11 @@ func saveService(record serviceRecord) error {
 	if err != nil {
 		return err
 	}
-	return writeAtomic(servicePath(&record.Plan), data, 0600)
+	path := servicePath(&record.Plan)
+	if previous, err := os.ReadFile(path); err == nil && matchesPrivateFile(path, previous, data) {
+		return nil
+	}
+	return writeAtomic(path, data, 0600)
 }
 
 // Socket credentials recover identity even if Fabric crashed between spawn and
@@ -106,7 +110,7 @@ func ensureService(ctx context.Context, plan *reconcile.BabelPlan) error {
 		return err
 	}
 	old, readErr := readService(servicePath(plan))
-	if readErr == nil && old.alive() && (old.Plan.ServiceName != plan.ServiceName || old.Plan.Executable != plan.Executable || old.Plan.ControlPath != plan.ControlPath) {
+	if readErr == nil && old.alive() && (old.Plan.Procd != plan.Procd || old.Plan.ServiceName != plan.ServiceName || old.Plan.Executable != plan.Executable || old.Plan.ControlPath != plan.ControlPath) {
 		if err := StopInstance(ctx, filepath.Dir(plan.StatePath)); err != nil {
 			return err
 		}
@@ -128,14 +132,14 @@ func ensureService(ctx context.Context, plan *reconcile.BabelPlan) error {
 		// The unit has no PartOf/BindsTo relationship with Fabric.
 		startCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
-		out, err := exec.CommandContext(startCtx, "systemctl", "enable", "--now", plan.ServiceName).CombinedOutput()
+		out, err := serviceCommand(startCtx, plan, true).CombinedOutput()
 		if err != nil {
 			return fmt.Errorf("start independent Babel service: %w: %s", err, out)
 		}
 		return nil
 	}
 	// Standalone/netns use: attach to the existing daemon or launch a detached one.
-	// Independent automatic restart is supplied by the packaged systemd unit.
+	// Independent automatic restart is supplied by the packaged service managers.
 	if record.alive() {
 		return nil
 	}
@@ -143,24 +147,36 @@ func ensureService(ctx context.Context, plan *reconcile.BabelPlan) error {
 	if controlRequest(ctx, plan.ControlPath, "status", &status) == nil {
 		return nil
 	}
-	log, err := os.OpenFile(filepath.Join(filepath.Dir(plan.StatePath), "babel-rs.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
-	if err != nil {
-		return err
-	}
-	defer log.Close()
 	executable, err := resolveExecutable(plan.Executable)
 	if err != nil {
 		return err
 	}
 	command := exec.Command(executable, "run", "--config", plan.ConfigPath, "--control-socket", plan.ControlPath)
+	// Older Babel releases ignore the optional file sink and retain their stdio.
+	command.Env = append(command.Environ(), "BABEL_RS_LOG_FILE="+filepath.Join(filepath.Dir(plan.ControlPath), "babel-rs.log"))
 	command.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	command.Stdout, command.Stderr = log, log
+	command.Stdout, command.Stderr = os.Stdout, os.Stderr
 	if err := command.Start(); err != nil {
 		return err
 	}
 	record.PID, record.Start = command.Process.Pid, processStart(command.Process.Pid)
 	go func() { _ = command.Wait() }()
 	return saveService(record)
+}
+
+func serviceCommand(ctx context.Context, plan *reconcile.BabelPlan, start bool) *exec.Cmd {
+	if plan.Procd {
+		action := "stop"
+		if start {
+			action = "start"
+		}
+		return exec.CommandContext(ctx, "/etc/init.d/velvet-babel", action, plan.ServiceName)
+	}
+	action := "disable"
+	if start {
+		action = "enable"
+	}
+	return exec.CommandContext(ctx, "systemctl", action, "--now", plan.ServiceName)
 }
 
 // ExecService replaces the unit's launcher, so systemd supervises Babel itself.
@@ -197,7 +213,7 @@ func StopInstance(ctx context.Context, stateDirectory string) error {
 		return errors.New("Babel service belongs to another network namespace")
 	}
 	if record.Plan.ServiceName != "" {
-		output, err := exec.CommandContext(ctx, "systemctl", "disable", "--now", record.Plan.ServiceName).CombinedOutput()
+		output, err := serviceCommand(ctx, &record.Plan, false).CombinedOutput()
 		if err != nil {
 			return fmt.Errorf("stop Babel service: %w: %s", err, output)
 		}

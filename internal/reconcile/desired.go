@@ -98,6 +98,7 @@ type RulePlan struct {
 }
 
 type BabelPlan struct {
+	Procd          bool `json:",omitempty"`
 	ServiceName    string
 	Executable     string
 	ConfigPath     string
@@ -126,7 +127,14 @@ type BabelView struct {
 	RulePriority   int
 }
 
+const DefaultStateDir = "/var/lib/velvet"
+
 func BuildDesiredState(nodeSpec *spec.NodeSpec) (*DesiredState, error) {
+	return BuildDesiredStateIn(nodeSpec, DefaultStateDir)
+}
+
+// BuildDesiredStateIn locates persistent instance files on the host's state filesystem.
+func BuildDesiredStateIn(nodeSpec *spec.NodeSpec, stateDir string) (*DesiredState, error) {
 	if err := nodeSpec.Validate(); err != nil {
 		return nil, err
 	}
@@ -204,7 +212,7 @@ func BuildDesiredState(nodeSpec *spec.NodeSpec) (*DesiredState, error) {
 		return nil, err
 	}
 	if nodeSpec.Babel.IsEnabled() {
-		desired.Babel = compileBabel(desired, nodeSpec)
+		desired.Babel = compileBabel(desired, nodeSpec, stateDir)
 	}
 	return desired, nil
 }
@@ -312,13 +320,13 @@ func compileRouting(desired *DesiredState, nodeSpec *spec.NodeSpec, links map[st
 	return nil
 }
 
-func compileBabel(desired *DesiredState, nodeSpec *spec.NodeSpec) *BabelPlan {
+func compileBabel(desired *DesiredState, nodeSpec *spec.NodeSpec, stateDir string) *BabelPlan {
 	executable := nodeSpec.Babel.Executable
 	if executable == "" {
 		executable = "babel-rs"
 	}
 	runtimeRoot := filepath.Join("/run/velvet-babel", desired.UUID.String())
-	stateRoot := filepath.Join("/var/lib/velvet", desired.UUID.String())
+	stateRoot := filepath.Join(stateDir, desired.UUID.String())
 	ordinary := append([]netip.Prefix(nil), nodeSpec.Fabric.InfrastructurePrefixes()...)
 	names := sortedDomainNames(nodeSpec)
 	for _, name := range names {

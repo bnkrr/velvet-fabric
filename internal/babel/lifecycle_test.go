@@ -39,6 +39,9 @@ func TestBabelProcessHelper(t *testing.T) {
 		}
 		os.Exit(0)
 	}
+	if os.Getenv("BABEL_RS_LOG_FILE") != filepath.Join(filepath.Dir(args[4]), "babel-rs.log") {
+		os.Exit(2)
+	}
 	if scenario == "early-exit" {
 		os.Exit(1)
 	}

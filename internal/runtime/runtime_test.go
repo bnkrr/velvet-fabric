@@ -134,7 +134,7 @@ func TestRunnerOnceWithoutLinks(t *testing.T) {
 			UID:  spec.NodeUID{Name: "test"}, LoopbackV6: netip.MustParseAddr("::1"), LoopbackPoolV6: netip.MustParsePrefix("::1/128"),
 		},
 		Reconciler: reconcile.New(backend),
-		Ready:      make(chan error, 1), PolicyStateDir: t.TempDir(),
+		Ready:      make(chan error, 1), PolicyStateDir: t.TempDir(), RuntimeDir: t.TempDir(),
 	}
 	if err := runner.Run(context.Background(), true); err != nil {
 		if strings.Contains(err.Error(), "operation not permitted") {

@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/velvet-fabric/velvet-fabric/internal/link"
 	"github.com/velvet-fabric/velvet-fabric/internal/reconcile"
+	"github.com/velvet-fabric/velvet-fabric/internal/runtimefile"
 	"github.com/velvet-fabric/velvet-fabric/internal/spec"
 	"github.com/velvet-fabric/velvet-fabric/internal/vfp/engine"
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
@@ -46,6 +47,7 @@ type warmFile struct {
 type warmLinks struct {
 	path    string
 	file    warmFile // protected by links.resourceMu after startup
+	dirty   bool     // retry a failed snapshot on the next confirmation
 	adopted []warmAdoption
 }
 
@@ -56,9 +58,9 @@ type warmAdoption struct {
 }
 
 func (r *Runner) prepareWarmLinks(ctx context.Context) []reconcile.LinkPlan {
-	dir := r.PolicyStateDir
+	dir := r.RuntimeDir
 	if dir == "" {
-		dir = "/var/lib/velvet"
+		dir = "/run/velvet"
 	}
 	data, err := json.Marshal(struct {
 		UUID    uuid.UUID
@@ -82,7 +84,16 @@ func (r *Runner) prepareWarmLinks(ctx context.Context) []reconcile.LinkPlan {
 	}
 	r.warm = &warmLinks{path: filepath.Join(dir, r.Desired.UUID.String(), "warm-links.json"),
 		file: warmFile{Version: 2, Config: sha256.Sum256(data), Boot: string(boot), NetNS: ns, Links: map[string]warmLink{}}}
+	stateDir := r.PolicyStateDir
+	if stateDir == "" {
+		stateDir = "/var/lib/velvet"
+	}
+	legacy := filepath.Join(stateDir, r.Desired.UUID.String(), "warm-links.json")
 	f, err := os.Open(r.warm.path)
+	migrating := errors.Is(err, os.ErrNotExist) && legacy != r.warm.path
+	if migrating {
+		f, err = os.Open(legacy)
+	}
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
@@ -121,6 +132,11 @@ func (r *Runner) prepareWarmLinks(ctx context.Context) []reconcile.LinkPlan {
 				receipt.LastPong = info.ModTime()
 			}
 		}
+		if !migrating {
+			if stamp, err := os.Stat(r.warm.pongPath(receipt.Owner)); err == nil && stamp.ModTime().After(receipt.LastPong) {
+				receipt.LastPong = stamp.ModTime()
+			}
+		}
 		if receipt.LastPong.IsZero() || receipt.LastPong.After(time.Now()) {
 			continue
 		}
@@ -137,6 +153,28 @@ func (r *Runner) prepareWarmLinks(ctx context.Context) []reconcile.LinkPlan {
 		r.warm.file.Links[plan.OwnerAlias] = receipt
 		r.warm.adopted = append(r.warm.adopted, warmAdoption{receipt, plan, lease})
 		retained = append(retained, plan)
+	}
+	if migrating {
+		// Publish the validated snapshot before retiring the old location.
+		if err := r.warm.save(); err != nil {
+			r.warmError(err)
+		} else if err := os.Remove(legacy); err != nil {
+			r.warmError(err)
+		}
+	}
+	// A crash between deleting a receipt and unlinking its timestamp may
+	// leave an orphan. Only prune our own volatile timestamp directory.
+	stamps := filepath.Join(filepath.Dir(r.warm.path), "warm-pong")
+	live := make(map[string]bool, len(retained))
+	for _, plan := range retained {
+		live[filepath.Base(r.warm.pongPath(plan.OwnerAlias))] = true
+	}
+	if entries, err := os.ReadDir(stamps); err == nil {
+		for _, e := range entries {
+			if !e.IsDir() && !live[e.Name()] {
+				_ = os.Remove(filepath.Join(stamps, e.Name()))
+			}
+		}
 	}
 	return retained
 }
@@ -252,7 +290,16 @@ func (r *Runner) rememberWarmLink(plan reconcile.LinkPlan, result engine.Result,
 	if !state.active || state.desired.OwnerAlias != plan.OwnerAlias {
 		return
 	}
-	r.warm.file.Links[plan.OwnerAlias] = warmLink{Interface: plan.InterfaceName, Owner: plan.OwnerAlias, PublicKey: plan.PeerPublicKey, Port: plan.ListenPort, Result: result, Remote: remote, Static: !state.dynamic, LastPong: state.lastPong}
+	receipt := warmLink{Interface: plan.InterfaceName, Owner: plan.OwnerAlias, PublicKey: plan.PeerPublicKey, Port: plan.ListenPort, Result: result, Remote: remote, Static: !state.dynamic, LastPong: state.lastPong}
+	previous, exists := r.warm.file.Links[plan.OwnerAlias]
+	previous.LastPong = receipt.LastPong
+	r.warm.file.Links[plan.OwnerAlias] = receipt
+	if exists && previous == receipt && !r.warm.dirty {
+		if err := runtimefile.Touch(r.warm.pongPath(plan.OwnerAlias), state.lastPong); err != nil {
+			r.warmError(err)
+		}
+		return
+	}
 	r.saveWarmLinks()
 }
 
@@ -264,11 +311,14 @@ func (r *Runner) forgetWarmLink(plan reconcile.LinkPlan) {
 	if _, ok := r.warm.file.Links[plan.OwnerAlias]; ok {
 		delete(r.warm.file.Links, plan.OwnerAlias)
 		r.saveWarmLinks()
+		_ = os.Remove(r.warm.pongPath(plan.OwnerAlias))
 	}
 }
 
 func (r *Runner) saveWarmLinks() {
-	if err := r.warm.save(); err != nil {
+	err := r.warm.save()
+	r.warm.dirty = err != nil
+	if err != nil {
 		// Do not leave an older receipt eligible after a failed withdrawal write.
 		if removeErr := os.Remove(r.warm.path); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
 			r.warmError(removeErr)
@@ -279,6 +329,10 @@ func (r *Runner) saveWarmLinks() {
 
 func (r *Runner) warmError(err error) {
 	r.log(Event{Event: "velvet-link-adopt", Status: "receipt-unavailable", Error: err.Error()})
+}
+
+func (w *warmLinks) pongPath(owner string) string {
+	return filepath.Join(filepath.Dir(w.path), "warm-pong", fmt.Sprintf("%x", sha256.Sum256([]byte(owner))))
 }
 
 func (w *warmLinks) save() error {

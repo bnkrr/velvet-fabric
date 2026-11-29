@@ -51,7 +51,8 @@ var errRunnerDidNotStop = errors.New("runtime did not stop after cancellation")
 
 // releaseVersion is set by release builds with -ldflags '-X main.releaseVersion=...'.
 var releaseVersion string
-var systemdBabel bool
+var systemdBabel, procdBabel bool
+var stateDir = reconcile.DefaultStateDir
 var errNamespaceOwned = errors.New("another velvetd already owns this network namespace")
 
 func main() {
@@ -60,7 +61,9 @@ func main() {
 	recoveryWindow := flag.Duration("recovery-window", 30*time.Minute, "maximum continuous local recovery failure")
 	recoveryStable := flag.Duration("recovery-stable", time.Minute, "healthy maintenance required to end a failure episode")
 	babelExec := flag.String("babel-exec", "", "execute an independent Babel service from its launch description")
+	flag.BoolVar(&procdBabel, "babel-procd", false, "manage Babel using its independent OpenWrt procd instance")
 	flag.BoolVar(&systemdBabel, "babel-systemd", false, "manage Babel using its independent systemd unit")
+	flag.StringVar(&stateDir, "state-dir", reconcile.DefaultStateDir, "absolute location of persistent node state")
 	configPath := flag.String("config", "", "path to a NodeSpec JSON file")
 	controlPath := flag.String("control-socket", "", "Unix control socket (default: per-node runtime directory)")
 	once := flag.Bool("once", false, "exit after every configured adjacent Link is established")
@@ -77,6 +80,9 @@ func main() {
 		fmt.Println(version())
 		return
 	}
+	if systemdBabel && procdBabel {
+		log.Fatal("select a single Babel service manager")
+	}
 	if *configPath == "" {
 		fmt.Fprintln(os.Stderr, "velvetd: --config is required")
 		os.Exit(2)
@@ -88,7 +94,10 @@ func main() {
 	if *recoveryWindow <= 0 || *recoveryStable <= 0 {
 		log.Fatal("recovery durations must be positive")
 	}
-	tracker, err := recovery.New("/var/lib/velvet", *configPath, *recoveryWindow, *recoveryStable)
+	if !filepath.IsAbs(stateDir) {
+		log.Fatal("--state-dir must be absolute")
+	}
+	tracker, err := recovery.New(stateDir, *configPath, *recoveryWindow, *recoveryStable)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -112,7 +121,7 @@ func main() {
 		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 		defer cancel()
 		err := tracker.Check(time.Now(), func(state recovery.State) error {
-			if err := babel.StopInstance(ctx, filepath.Join("/var/lib/velvet", state.Node)); err != nil {
+			if err := babel.StopInstance(ctx, filepath.Join(stateDir, state.Node)); err != nil {
 				return err
 			}
 			return linuxbackend.RetireInstance(ctx, state.Node, state.Tables)
@@ -214,7 +223,6 @@ func main() {
 			healthy := active.runner.Progressing(now)
 			if err := tracker.Progress(now, healthy); err != nil {
 				log.Printf("velvetd: record progress: %v", err)
-				healthy = false
 			}
 			if healthy {
 				_ = recovery.Notify("WATCHDOG=1")
@@ -284,9 +292,13 @@ func loadDesired(path string) (*reconcile.DesiredState, error) {
 	if err != nil {
 		return nil, err
 	}
-	desired, err := reconcile.BuildDesiredState(nodeSpec)
+	desired, err := reconcile.BuildDesiredStateIn(nodeSpec, stateDir)
 	if err == nil && desired.Babel != nil && systemdBabel {
 		desired.Babel.ServiceName = "velvet-babel@" + desired.UUID.String() + ".service"
+	}
+	if err == nil && desired.Babel != nil && procdBabel {
+		desired.Babel.Procd = true
+		desired.Babel.ServiceName = desired.UUID.String()
 	}
 	return desired, err
 }
@@ -295,7 +307,7 @@ func startRunner(ctx context.Context, desired *reconcile.DesiredState, interval 
 	runCtx, cancel := context.WithCancel(ctx)
 	ready := make(chan error, 1)
 	done := make(chan error, 1)
-	runner := &velvetruntime.Runner{Desired: desired, Reconciler: reconcile.New(linuxbackend.New()), Interval: interval, Log: logEvent, Ready: ready}
+	runner := &velvetruntime.Runner{Desired: desired, PolicyStateDir: stateDir, Reconciler: reconcile.New(linuxbackend.New()), Interval: interval, Log: logEvent, Ready: ready}
 	if len(previous) > 0 {
 		runner.InheritDynamic(previous[0])
 	}

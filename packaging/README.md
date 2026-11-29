@@ -10,10 +10,11 @@ sudo install -d -m 0700 /etc/velvet
 sudo install -m 0644 packaging/systemd/* /etc/systemd/system/
 ```
 
-For dynamic routing, install Babel 0.8.2 separately and set `babel.executable`
-in NodeSpec to its absolute installed path. Fabric's packaged unit manages an
-independent `velvet-babel@<node-uuid>.service`; do not enable the standalone
-`babel-rs.service` in the same network namespace.
+For dynamic routing, install Babel 0.8.3 separately and set `babel.executable`
+in NodeSpec to its absolute installed path. The matching Fabric source tree
+records the tested Babel commit in `tests/babel-revision`. Fabric's packaged
+unit manages an independent `velvet-babel@<node-uuid>.service`. Leave the
+standalone `babel-rs.service` disabled in that network namespace.
 
 Prepare a NodeSpec with your node identity, keys, peers and routing policy.
 The [examples](../examples/README.md) and [offline editor](../web/README.md) can

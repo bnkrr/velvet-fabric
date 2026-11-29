@@ -144,30 +144,10 @@ func (m *Manager) runOnce(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		executable, err := resolveExecutable(m.plan.Executable)
-		if err != nil {
-			return err
-		}
-		candidate, err := os.CreateTemp(filepath.Dir(m.plan.ConfigPath), ".babel-check-*")
-		if err != nil {
-			return err
-		}
-		if _, err = candidate.Write(data); err != nil {
-			candidate.Close()
-			os.Remove(candidate.Name())
-			return err
-		}
-		if err = candidate.Close(); err != nil {
-			os.Remove(candidate.Name())
-			return err
-		}
-		if output, err := exec.CommandContext(ctx, executable, "check", "--config", candidate.Name()).CombinedOutput(); err != nil {
-			os.Remove(candidate.Name())
-			return fmt.Errorf("babel-rs rejected generated config: %v: %s", err, bytes.TrimSpace(output))
-		}
-		os.Remove(candidate.Name())
-		if err := writeAtomic(m.plan.ConfigPath, data, 0600); err != nil {
-			return err
+		if !matchesPrivateFile(m.plan.ConfigPath, previous, data) {
+			if err := m.installConfig(ctx, data); err != nil {
+				return err
+			}
 		}
 		if err := ensureService(ctx, m.plan); err != nil {
 			return err
@@ -214,6 +194,29 @@ func (m *Manager) runOnce(ctx context.Context) error {
 		case <-ticker.C:
 		}
 	}
+}
+
+func (m *Manager) installConfig(ctx context.Context, data []byte) error {
+	executable, err := resolveExecutable(m.plan.Executable)
+	if err != nil {
+		return err
+	}
+	candidate, err := os.CreateTemp(filepath.Dir(m.plan.ConfigPath), ".babel-check-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(candidate.Name())
+	_, err = candidate.Write(data)
+	if closeErr := candidate.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	if output, err := exec.CommandContext(ctx, executable, "check", "--config", candidate.Name()).CombinedOutput(); err != nil {
+		return fmt.Errorf("babel-rs rejected generated config: %w: %s", err, bytes.TrimSpace(output))
+	}
+	return writeAtomic(m.plan.ConfigPath, data, 0600)
 }
 
 func (m *Manager) refreshStatus(ctx context.Context, pid int) {
@@ -280,7 +283,7 @@ func Render(plan *reconcile.BabelPlan, linkOrigins map[string][]netip.Prefix) []
 	sort.Strings(admitted)
 	interfaces = append(interfaces, admitted...)
 	if len(interfaces) == 0 {
-		// The pinned Babel config requires a nonempty selector. This literal
+		// Older Babel versions require a nonempty selector. This literal
 		// exceeds Linux's 15-byte interface-name limit, so it cannot admit a device.
 		interfaces = []string{"velvet-no-active-links"}
 	}
@@ -419,6 +422,15 @@ func waitContext(ctx context.Context, duration time.Duration) bool {
 	case <-timer.C:
 		return true
 	}
+}
+
+// Preserve the generated files' ownership boundary when repairing external edits.
+func matchesPrivateFile(path string, previous, desired []byte) bool {
+	if !bytes.Equal(previous, desired) {
+		return false
+	}
+	info, err := os.Lstat(path)
+	return err == nil && info.Mode().IsRegular() && info.Mode().Perm() == 0600
 }
 
 func writeAtomic(path string, data []byte, mode os.FileMode) (err error) {

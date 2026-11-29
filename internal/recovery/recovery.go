@@ -1,8 +1,9 @@
 // Package recovery records a service failure episode across process restarts.
-// A separate systemd timer executes cleanup while holding the daemon's lock.
+// An independent service executes cleanup while holding the daemon's lock.
 package recovery
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -14,12 +15,14 @@ import (
 	"time"
 
 	"github.com/velvet-fabric/velvet-fabric/internal/reconcile"
+	"github.com/velvet-fabric/velvet-fabric/internal/runtimefile"
 	"golang.org/x/sys/unix"
 )
 
 type State struct {
 	Node         string
 	Namespace    string
+	Boot         string `json:",omitempty"`
 	Tables       []int
 	Running      bool
 	Retired      bool
@@ -32,6 +35,8 @@ type State struct {
 
 type Tracker struct {
 	Path           string
+	heartbeat      string
+	boot           string
 	Window, Stable time.Duration
 }
 
@@ -41,7 +46,12 @@ func New(root, config string, window, stable time.Duration) (*Tracker, error) {
 		return nil, err
 	}
 	digest := sha256.Sum256([]byte(absolute))
-	return &Tracker{filepath.Join(root, "recovery", fmt.Sprintf("%x.json", digest[:16])), window, stable}, nil
+	name := fmt.Sprintf("%x", digest[:16])
+	boot, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
+	if err != nil {
+		return nil, err
+	}
+	return &Tracker{boot: string(bytes.TrimSpace(boot)), Path: filepath.Join(root, "recovery", name+".json"), heartbeat: filepath.Join("/run/velvet/recovery", name+".heartbeat"), Window: window, Stable: stable}, nil
 }
 
 func namespace() string { value, _ := os.Readlink("/proc/self/ns/net"); return value }
@@ -71,9 +81,13 @@ func (t *Tracker) update(fn func(*State) error) error {
 	if err := fn(&state); err != nil {
 		return err
 	}
+	previous := data
 	data, err = json.Marshal(state)
 	if err != nil {
 		return err
+	}
+	if bytes.Equal(previous, data) || (len(previous) == 0 && state.Node == "") {
+		return nil
 	}
 	file, err := os.CreateTemp(filepath.Dir(t.Path), ".recovery-*")
 	if err != nil {
@@ -101,19 +115,36 @@ func (t *Tracker) update(fn func(*State) error) error {
 	return directory.Sync()
 }
 
+// A checker can outlive the daemon, but only shares its live resources within
+// the same network namespace. Preserve the last confirmation across SIGKILL.
+func (t *Tracker) heartbeatPath() string {
+	if t.heartbeat == "" {
+		return t.Path + ".heartbeat"
+	}
+	return t.heartbeat
+}
+
+func (t *Tracker) lastProgress(s *State, now time.Time) time.Time {
+	if info, err := os.Stat(t.heartbeatPath()); err == nil && !info.ModTime().After(now) {
+		return info.ModTime()
+	}
+	// Read the timestamp left by versions which checkpointed it on disk.
+	if !s.LastProgress.IsZero() && !s.LastProgress.After(now) {
+		return s.LastProgress
+	}
+	return now
+}
+
 func (t *Tracker) Begin(desired *reconcile.DesiredState, now time.Time) error {
 	return t.update(func(s *State) error {
-		if s.Node != desired.UUID.String() || s.Namespace != namespace() || s.Retired || !s.Running {
+		if s.Node != desired.UUID.String() || s.Namespace != namespace() || (s.Boot != "" && s.Boot != t.boot) || s.Retired || !s.Running {
 			*s = State{FailureSince: now}
 		}
 		if s.FailureSince.IsZero() {
-			s.FailureSince = s.LastProgress
-			if s.FailureSince.IsZero() {
-				s.FailureSince = now
-			}
+			s.FailureSince = t.lastProgress(s, now)
 		}
-		s.Node, s.Namespace, s.Running = desired.UUID.String(), namespace(), true
-		s.HealthySince, s.LastProgress = time.Time{}, now
+		s.Node, s.Namespace, s.Boot, s.Running = desired.UUID.String(), namespace(), t.boot, true
+		s.HealthySince, s.LastProgress = time.Time{}, time.Time{}
 		s.Window, s.Stable = t.Window, t.Stable
 		tables := map[int]bool{desired.FabricTableID: true}
 		for _, table := range s.Tables {
@@ -143,7 +174,9 @@ func (t *Tracker) Progress(now time.Time, healthy bool) error {
 			s.HealthySince = time.Time{}
 			return nil
 		}
-		s.LastProgress = now
+		if err := runtimefile.Touch(t.heartbeatPath(), now); err != nil {
+			return err
+		}
 		if s.HealthySince.IsZero() {
 			s.HealthySince = now
 		}
@@ -164,11 +197,11 @@ func (t *Tracker) Stop() error {
 
 func (t *Tracker) Failure(now time.Time) error {
 	return t.update(func(s *State) error {
-		if s.Node == "" || s.Retired {
+		if s.Node == "" || s.Retired || (s.Boot != "" && s.Boot != t.boot) {
 			return nil
 		}
 		if s.FailureSince.IsZero() {
-			s.FailureSince = now
+			s.FailureSince = t.lastProgress(s, now)
 		}
 		s.Running, s.HealthySince = true, time.Time{}
 		return nil
@@ -178,14 +211,11 @@ func (t *Tracker) Failure(now time.Time) error {
 // Check must be called with exclusive ownership of the Fabric namespace lock.
 func (t *Tracker) Check(now time.Time, retire func(State) error) error {
 	return t.update(func(s *State) error {
-		if !s.Running || s.Retired || s.Namespace != namespace() {
+		if !s.Running || s.Retired || s.Namespace != namespace() || (s.Boot != "" && s.Boot != t.boot) {
 			return nil
 		}
 		if s.FailureSince.IsZero() {
-			s.FailureSince = s.LastProgress
-			if s.FailureSince.IsZero() {
-				s.FailureSince = now
-			}
+			s.FailureSince = t.lastProgress(s, now)
 		}
 		if s.Window <= 0 || now.Sub(s.FailureSince) < s.Window {
 			return nil

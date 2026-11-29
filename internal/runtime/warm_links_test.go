@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/velvet-fabric/velvet-fabric/internal/link"
@@ -37,7 +39,7 @@ func warmFixture(t *testing.T) (*Runner, warmLink, *warmBackend) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := &Runner{PolicyStateDir: t.TempDir(), Desired: &reconcile.DesiredState{
+	r := &Runner{PolicyStateDir: t.TempDir(), RuntimeDir: t.TempDir(), Desired: &reconcile.DesiredState{
 		UUID: uuid.New(), PrivateKey: private, FabricPSK: make([]byte, 32),
 		LoopbackPoolV6: netip.MustParsePrefix("fd00::/64"), LoopbackV6: netip.MustParseAddr("fd00::1"),
 		DynamicLinks: &reconcile.DynamicLinksPlan{Mode: spec.DynamicLinksActive},
@@ -61,7 +63,7 @@ func warmFixture(t *testing.T) (*Runner, warmLink, *warmBackend) {
 
 func TestWarmLinkRecoveryKeepsGenerationAndReservesPort(t *testing.T) {
 	r, w, b := warmFixture(t)
-	restarted := &Runner{Desired: r.Desired, PolicyStateDir: r.PolicyStateDir, Reconciler: r.Reconciler}
+	restarted := &Runner{Desired: r.Desired, PolicyStateDir: r.PolicyStateDir, RuntimeDir: r.RuntimeDir, Reconciler: r.Reconciler}
 	plans := restarted.prepareWarmLinks(context.Background())
 	if len(plans) != 1 || plans[0].OwnerAlias != w.Owner || plans[0].ListenPort != w.Port {
 		t.Fatalf("retained = %#v", plans)
@@ -76,7 +78,7 @@ func TestWarmLinkRecoveryKeepsGenerationAndReservesPort(t *testing.T) {
 		t.Fatal("unvalidated receipt counted as healthy")
 	}
 	restarted.forgetWarmLink(plans[0])
-	again := &Runner{Desired: r.Desired, PolicyStateDir: r.PolicyStateDir, Reconciler: r.Reconciler}
+	again := &Runner{Desired: r.Desired, PolicyStateDir: r.PolicyStateDir, RuntimeDir: r.RuntimeDir, Reconciler: r.Reconciler}
 	if plans := again.prepareWarmLinks(context.Background()); len(plans) != 0 {
 		t.Fatal("withdrawn receipt survived")
 	}
@@ -117,7 +119,7 @@ func TestWarmLinkRecoveryRejectsStaleState(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			restarted := &Runner{Desired: r.Desired, PolicyStateDir: r.PolicyStateDir, Reconciler: r.Reconciler}
+			restarted := &Runner{Desired: r.Desired, PolicyStateDir: r.PolicyStateDir, RuntimeDir: r.RuntimeDir, Reconciler: r.Reconciler}
 			if plans := restarted.prepareWarmLinks(context.Background()); len(plans) != 0 {
 				t.Fatalf("adopted %s", kind)
 			}
@@ -207,7 +209,7 @@ func TestControlLossAndShutdownRetainCommittedLink(t *testing.T) {
 func TestWarmLinkAllowsUnrelatedConfigChange(t *testing.T) {
 	r, _, _ := warmFixture(t)
 	r.Desired.Forwarding = !r.Desired.Forwarding
-	restarted := &Runner{Desired: r.Desired, PolicyStateDir: r.PolicyStateDir, Reconciler: r.Reconciler}
+	restarted := &Runner{Desired: r.Desired, PolicyStateDir: r.PolicyStateDir, RuntimeDir: r.RuntimeDir, Reconciler: r.Reconciler}
 	if len(restarted.prepareWarmLinks(context.Background())) != 1 {
 		t.Fatal("unrelated config change discarded warm Link")
 	}
@@ -222,7 +224,7 @@ func TestWarmStaticAdoptionAndPort(t *testing.T) {
 	if err := r.warm.save(); err != nil {
 		t.Fatal(err)
 	}
-	restarted := &Runner{Desired: r.Desired, PolicyStateDir: r.PolicyStateDir, Reconciler: r.Reconciler}
+	restarted := &Runner{Desired: r.Desired, PolicyStateDir: r.PolicyStateDir, RuntimeDir: r.RuntimeDir, Reconciler: r.Reconciler}
 	if len(restarted.prepareWarmLinks(context.Background())) != 1 {
 		t.Fatal("static receipt rejected")
 	}
@@ -238,5 +240,63 @@ func TestWarmStaticAdoptionAndPort(t *testing.T) {
 	}
 	if len(restarted.dynamic.attempts) != 0 {
 		t.Fatal("static adoption started dynamic discovery")
+	}
+}
+
+func TestPongKeepsExactTimeWithoutRewritingReceipts(t *testing.T) {
+	r, w, _ := warmFixture(t)
+	plan, _ := r.warmPlan(w)
+	confirmed := time.Now().Add(-39 * time.Second).UTC()
+	w.LastPong = confirmed.Add(-time.Minute)
+	r.warm.file.Links[w.Owner] = w
+	if err := r.warm.save(); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := os.Stat(r.warm.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.states = map[string]materializedState{w.Interface: {desired: plan, active: true, dynamic: true, lastPong: confirmed}}
+	r.rememberWarmLink(plan, w.Result, w.Remote)
+	after, err := os.Stat(r.warm.path)
+	if err != nil || !os.SameFile(snapshot, after) || !snapshot.ModTime().Equal(after.ModTime()) {
+		t.Fatal("Pong replaced the topology receipt", err)
+	}
+	if entries, err := os.ReadDir(r.PolicyStateDir); err != nil || len(entries) != 0 {
+		t.Fatalf("persistent directory after Pong: %v, %v", entries, err)
+	}
+	for range 3 {
+		restarted := &Runner{Desired: r.Desired, Reconciler: r.Reconciler, RuntimeDir: r.RuntimeDir, PolicyStateDir: r.PolicyStateDir}
+		if len(restarted.prepareWarmLinks(context.Background())) != 1 || !restarted.warm.adopted[0].receipt.LastPong.Equal(confirmed) {
+			t.Fatal("restarting changed the last confirmation")
+		}
+	}
+	r.forgetWarmLink(plan)
+	if _, err := os.Stat(r.warm.pongPath(w.Owner)); !os.IsNotExist(err) {
+		t.Fatal("withdrawn generation retained a timestamp", err)
+	}
+}
+
+func TestLegacyWarmReceiptMovesWithoutExtendingDeadline(t *testing.T) {
+	r, w, _ := warmFixture(t)
+	confirmed := time.Now().Add(-29 * time.Minute).Truncate(time.Second)
+	legacy := filepath.Join(r.PolicyStateDir, r.Desired.UUID.String(), "warm-links.json")
+	if err := os.MkdirAll(filepath.Dir(legacy), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(r.warm.path, legacy); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(legacy, confirmed, confirmed); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		restarted := &Runner{Desired: r.Desired, Reconciler: r.Reconciler, RuntimeDir: r.RuntimeDir, PolicyStateDir: r.PolicyStateDir}
+		if len(restarted.prepareWarmLinks(context.Background())) != 1 || !restarted.warm.file.Links[w.Owner].LastPong.Equal(confirmed) {
+			t.Fatal("lost original confirmation across upgrade")
+		}
+	}
+	if _, err := os.Stat(legacy); !os.IsNotExist(err) {
+		t.Fatal("legacy receipt still present", err)
 	}
 }

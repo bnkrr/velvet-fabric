@@ -78,3 +78,40 @@ func TestStopAllowsBabelShutdownBudgetWithoutControl(t *testing.T) {
 		t.Fatalf("child was interrupted before its cleanup budget: marker=%q error=%v state=%s", data, err, command.ProcessState)
 	}
 }
+
+func TestIdenticalServiceRecordIsNotReplaced(t *testing.T) {
+	record := serviceRecord{Plan: reconcile.BabelPlan{StatePath: filepath.Join(t.TempDir(), "state")}, PID: 1}
+	if err := saveService(record); err != nil {
+		t.Fatal(err)
+	}
+	path := servicePath(&record.Plan)
+	old, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := saveService(record); err != nil {
+		t.Fatal(err)
+	}
+	current, err := os.Stat(path)
+	if err != nil || !os.SameFile(old, current) || !old.ModTime().Equal(current.ModTime()) {
+		t.Fatal("unchanged service record was rewritten", err)
+	}
+	if err := os.Chmod(path, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveService(record); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil || info.Mode().Perm() != 0600 {
+		t.Fatal("incorrect service record permissions", err)
+	}
+	record.PID++
+	if err := saveService(record); err != nil {
+		t.Fatal(err)
+	}
+	updated, err := readService(path)
+	if err != nil || updated.PID != record.PID {
+		t.Fatal("changed PID was not recorded", err)
+	}
+}

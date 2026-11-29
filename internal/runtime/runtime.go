@@ -36,6 +36,7 @@ type Runner struct {
 	Interval       time.Duration
 	Log            func(Event)
 	Ready          chan<- error
+	RuntimeDir     string // default /run/velvet; survives daemon restarts within one boot
 	PolicyStateDir string // default /var/lib/velvet; persistent across runtime reloads
 	policySeed     map[netip.Addr]*dynamicTarget
 

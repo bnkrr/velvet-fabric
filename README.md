@@ -390,10 +390,12 @@ Link or revoking its adjacency lets another committed Link take over; control
 session loss alone preserves the choice.
 
 Fabric uses the import, announcement and per-view filters introduced in
-Babel 0.8.1. CI and the VM wrappers pin Babel 0.8.2 in `tests/babel-revision`
-for correct withdrawal and failover between exits that advertise the same prefix.
-Babel defaults to clear
-on normal exit and a 240-second startup recovery window after a crash. It adopts
+Babel 0.8.1. CI and the VM wrappers build Babel 0.8.3 at the exact commit in
+[`tests/babel-revision`](tests/babel-revision). This build supports failover
+between exits advertising the same prefix, sequence recovery after a crash,
+and bounded file logging when Fabric launches Babel directly.
+Babel defaults to clear on normal exit and a 240-second startup recovery
+window after a crash. It adopts
 old owned IPv4/IPv6 routes until fresh routes confirm them or their original
 deadline expires; repeated crashes do not renew the deadline. Optional retain
 exit is implemented in Babel but Fabric leaves the default clear policy enabled.
@@ -479,8 +481,12 @@ Dynamic interfaces are locally named `vdl-<remote-name>-<uuid-prefix4>` (or
 `vdl-<uuid-prefix4>` without a remote name).
 
 Normal shutdown, crashes and reloads retain committed Links. Private receipts
-in `/var/lib/velvet/<uuid>/warm-links.json` bind each saved negotiation and last
-confirmation to node identity, boot, namespace and interface generation.
+in `/run/velvet/<uuid>/warm-links.json` bind each saved negotiation to the
+node identity, boot, namespace and interface generation. Each generation has
+one timestamp under `warm-pong/` in the same runtime directory. A confirmed
+Pong updates that timestamp. Adopting the interface preserves the original
+confirmation deadline. During an upgrade within the same boot, Fabric can
+adopt and move a valid receipt from the old persistent directory.
 Startup validates per-Link configuration and kernel key material, addresses
 and AllowedIPs, then restores management and Babel admission without waiting
 for a new PONG. Unrelated configuration changes do not invalidate Links.
@@ -507,7 +513,7 @@ reserve capacity, including offline and Static-suppressed records.
 Both peers save the same agreement and exchange saved confirmations. A local
 record is confirmed only after local durable storage and the peer's confirmation.
 An interrupted exchange retains saved recovery data and can retry; it does not
-remove a healthy Link. State lives in `/var/lib/velvet/<node-uuid>/durable.json`,
+remove a healthy Link. State lives in `<state-dir>/<node-uuid>/durable.json`,
 with a version and explicit owner UUID/WireGuard public key. Corrupt or
 incompatible state is reported and retained, never silently replaced with an
 empty file.
@@ -573,6 +579,61 @@ The cleanup timer uses the recorded identity and tables even when configuration
 cannot be loaded, holds the daemon's namespace lock, and preserves persistent
 identity/configuration/Durable records. These guarantees require both Link
 endpoints to run the updated Fabric behavior.
+
+### Runtime files and logging
+
+Keep `/run` on a volatile filesystem. The last healthy maintenance tick lives
+under `/run/velvet/recovery/`. The failure start, stabilization transitions and
+cleanup ownership live in `<state-dir>/recovery/`. Both the daemon and the
+independent checker must use the same configuration path and state directory.
+The default state directory is `/var/lib/velvet`. For a custom systemd state
+directory, also update the Babel unit's launch-description path and the unit's
+writable paths. Generated Babel configuration
+and its launch description are replaced when their contents change. The
+manager still checks the live daemon and repairs missing or modified files.
+
+On systemd, use `journalctl -u velvetd.service` and
+`journalctl -u velvet-babel@<uuid>.service`. Each service has its own log
+stream across Fabric restarts. Retention follows the host's journald policy.
+For an independent budget, an administrator can assign the same
+`LogNamespace=velvet` to both units, configure `SystemMaxUse=` (persistent)
+or `RuntimeMaxUse=` (volatile) in `journald@velvet.conf`, and read that journal
+with `journalctl --namespace=velvet`. See the
+[journald configuration reference](https://www.freedesktop.org/software/systemd/man/latest/journald.conf.html).
+
+### OpenWrt with procd
+
+Install the three executable scripts from [packaging/openwrt](packaging/openwrt)
+in `/etc/init.d/`, put `velvetd` and `velvetctl` in `/usr/sbin/`, and set
+`babel.executable` to the installed Babel binary in `/etc/velvet/node.json`.
+The scripts keep agreements, recovery episodes and Babel state under
+`/etc/velvet/state` on the writable overlay. Ensure `/run` resolves to tmpfs.
+On images without `/run`, a symlink from `/run` to `/var/run` provides this
+layout when `/var/run` is in RAM. When upgrading a device that already keeps
+Durable agreements elsewhere, reuse that persistent directory in all three
+scripts or copy its contents before switching services.
+
+```sh
+/etc/init.d/velvet-babel enable
+/etc/init.d/velvet enable
+/etc/init.d/velvet-recovery enable
+/etc/init.d/velvet start
+/etc/init.d/velvet-recovery start
+```
+
+Fabric starts a named procd Babel instance per UUID. procd captures its stdout
+and stderr independently of Fabric. With the normal binary name, use
+`logread -e babel-rs`. OpenWrt's `system.@system[0].log_size` sets the shared
+logd ring size in KiB. File logging or remote forwarding follows the device's
+logging configuration.
+
+When velvetd launches Babel directly, it sets `BABEL_RS_LOG_FILE` to
+`/run/velvet-babel/<uuid>/babel-rs.log`. Babel owns rotation and keeps its
+output across Fabric restarts. Read the current file and its `.1` predecessor
+for up to 2 MiB per node in runtime storage. A Babel binary supporting the
+file sink is required for this limit. Older binaries (including the published
+0.8.2) ignore the environment setting and keep their original stdout/stderr.
+An already running Babel picks up this setting at its next launch.
 
 ## Development and testing
 
