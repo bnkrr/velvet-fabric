@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.0
 
 - Use `velvetd --babel-supervisor /absolute/program` for external Babel
   supervision. The program receives `ensure` or `stop`, the node UUID and
