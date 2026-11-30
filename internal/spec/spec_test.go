@@ -21,6 +21,20 @@ func TestLoadGeneratesAndAtomicallyPersistsUUID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	checked, err := Check(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if uuid.MustParse(checked.Node.UID.UUID) == uuid.Nil {
+		t.Fatal("configuration check could not resolve the omitted identity")
+	}
+	unchanged, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(before, unchanged) {
+		t.Fatal("configuration check rewrote NodeSpec")
+	}
 	loaded, err := Load(path)
 	if err != nil {
 		t.Fatal(err)

@@ -24,6 +24,7 @@ type serviceRecord struct {
 	PID       int
 	Start     string
 	Namespace string
+	Disabled  bool `json:",omitempty"`
 }
 
 func servicePath(plan *reconcile.BabelPlan) string {
@@ -66,7 +67,7 @@ func servicePID(plan *reconcile.BabelPlan) int {
 	if err == nil && record.alive() {
 		return record.PID
 	}
-	return 0
+	return socketProcess(plan.ControlPath)
 }
 
 func saveService(record serviceRecord) error {
@@ -105,19 +106,26 @@ func socketProcess(path string) int {
 	}
 	return pid
 }
+
 func ensureService(ctx context.Context, plan *reconcile.BabelPlan) error {
 	if err := os.MkdirAll(filepath.Dir(plan.ControlPath), 0700); err != nil {
 		return err
 	}
 	old, readErr := readService(servicePath(plan))
-	if readErr == nil && old.alive() && (old.Plan.Procd != plan.Procd || old.Plan.ServiceName != plan.ServiceName || old.Plan.Executable != plan.Executable || old.Plan.ControlPath != plan.ControlPath) {
+	if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
+		return readErr
+	}
+	if readErr == nil && (old.Disabled || serviceChanged(&old.Plan, plan)) {
 		if err := StopInstance(ctx, filepath.Dir(plan.StatePath)); err != nil {
 			return err
 		}
 		old = serviceRecord{}
 	}
+	if old.Plan.ControlPath == "" && plan.Supervisor != "" && socketProcess(plan.ControlPath) > 0 {
+		return errors.New("Babel control socket is owned by an unrecorded process")
+	}
 	record := serviceRecord{Plan: *plan, Namespace: currentNamespace()}
-	if readErr == nil && old.alive() {
+	if old.alive() {
 		record.PID, record.Start = old.PID, old.Start
 	} else if pid := socketProcess(plan.ControlPath); pid > 0 {
 		record.PID, record.Start = pid, processStart(pid)
@@ -125,18 +133,13 @@ func ensureService(ctx context.Context, plan *reconcile.BabelPlan) error {
 	if err := saveService(record); err != nil {
 		return err
 	}
-	if plan.ServiceName != "" {
-		if record.alive() && old.Plan.ServiceName == plan.ServiceName {
+	if plan.Supervisor != "" {
+		if record.alive() {
 			return nil
 		}
-		// The unit has no PartOf/BindsTo relationship with Fabric.
 		startCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
-		out, err := serviceCommand(startCtx, plan, true).CombinedOutput()
-		if err != nil {
-			return fmt.Errorf("start independent Babel service: %w: %s", err, out)
-		}
-		return nil
+		return runSupervisor(startCtx, plan, true)
 	}
 	// Standalone/netns use: attach to the existing daemon or launch a detached one.
 	// Independent automatic restart is supplied by the packaged service managers.
@@ -164,36 +167,40 @@ func ensureService(ctx context.Context, plan *reconcile.BabelPlan) error {
 	return saveService(record)
 }
 
-func serviceCommand(ctx context.Context, plan *reconcile.BabelPlan, start bool) *exec.Cmd {
-	if plan.Procd {
-		action := "stop"
-		if start {
-			action = "start"
-		}
-		return exec.CommandContext(ctx, "/etc/init.d/velvet-babel", action, plan.ServiceName)
-	}
-	action := "disable"
-	if start {
-		action = "enable"
-	}
-	return exec.CommandContext(ctx, "systemctl", action, "--now", plan.ServiceName)
+func serviceChanged(old, next *reconcile.BabelPlan) bool {
+	return old.Supervisor != next.Supervisor || old.Executable != next.Executable ||
+		old.ControlPath != next.ControlPath
 }
 
-// ExecService replaces the unit's launcher, so systemd supervises Babel itself.
+func runSupervisor(ctx context.Context, plan *reconcile.BabelPlan, start bool) error {
+	action := "stop"
+	if start {
+		action = "ensure"
+	}
+	description := servicePath(plan)
+	uuid := filepath.Base(filepath.Dir(description))
+	command := exec.CommandContext(ctx, plan.Supervisor, action, uuid, description)
+	output, err := command.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("Babel supervisor %s: %w: %s", action, err, output)
+	}
+	return nil
+}
+
+// ExecService replaces the service manager's launcher with Babel.
 func ExecService(path string) error {
 	record, err := readService(path)
 	if err != nil {
 		return err
+	}
+	if record.Disabled {
+		return nil
 	}
 	executable, err := resolveExecutable(record.Plan.Executable)
 	if err != nil {
 		return err
 	}
 	if err := os.MkdirAll(filepath.Dir(record.Plan.ControlPath), 0700); err != nil {
-		return err
-	}
-	record.PID, record.Start, record.Namespace = os.Getpid(), processStart(os.Getpid()), currentNamespace()
-	if err := saveService(record); err != nil {
 		return err
 	}
 	return syscall.Exec(executable, []string{executable, "run", "--config", record.Plan.ConfigPath, "--control-socket", record.Plan.ControlPath}, os.Environ())
@@ -212,10 +219,27 @@ func StopInstance(ctx context.Context, stateDirectory string) error {
 	if record.Namespace != currentNamespace() && record.Start != "" && processStart(record.PID) == record.Start {
 		return errors.New("Babel service belongs to another network namespace")
 	}
-	if record.Plan.ServiceName != "" {
-		output, err := serviceCommand(ctx, &record.Plan, false).CombinedOutput()
-		if err != nil {
-			return fmt.Errorf("stop Babel service: %w: %s", err, output)
+	if record.Plan.Supervisor != "" {
+		if !record.alive() {
+			if pid := socketProcess(record.Plan.ControlPath); pid > 0 {
+				record.PID, record.Start, record.Namespace = pid, processStart(pid), currentNamespace()
+			}
+		}
+		if !record.Disabled {
+			record.Disabled = true
+			if err := saveService(record); err != nil {
+				return err
+			}
+		}
+		stopCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
+		defer cancel()
+		if err := runSupervisor(stopCtx, &record.Plan, false); err != nil {
+			return err
+		}
+		for record.alive() {
+			if !waitContext(stopCtx, 50*time.Millisecond) {
+				return fmt.Errorf("Babel supervisor left process %d running: %w", record.PID, stopCtx.Err())
+			}
 		}
 	} else {
 		if !record.alive() && record.Namespace == currentNamespace() {

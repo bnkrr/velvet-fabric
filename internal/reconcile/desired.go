@@ -98,8 +98,7 @@ type RulePlan struct {
 }
 
 type BabelPlan struct {
-	Procd          bool `json:",omitempty"`
-	ServiceName    string
+	Supervisor     string `json:",omitempty"`
 	Executable     string
 	ConfigPath     string
 	ControlPath    string

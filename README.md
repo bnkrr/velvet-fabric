@@ -557,8 +557,9 @@ loads and validates a complete NodeSpec candidate. An invalid candidate leaves
 the active generation running; if starting a valid replacement fails,
 `velvetd` starts the previous generation again.
 
-Install all four files from [`packaging/systemd/`](packaging/systemd/) into
-`/etc/systemd/system/`, run `systemctl daemon-reload`, then enable and start
+Install the four systemd unit files in `/etc/systemd/system/` and the executable
+`velvet-babel-supervisor` in `/usr/libexec/` as shown in the
+[installation guide](packaging/README.md). Run `systemctl daemon-reload`, then enable and start
 `velvetd.service` and `velvet-recovery.timer`. Install `babel-rs` at the configured
 path. Fabric enables and starts `velvet-babel@<uuid>.service` when routing is enabled; do not
 start an additional standalone Babel service in that namespace.
@@ -587,8 +588,11 @@ under `/run/velvet/recovery/`. The failure start, stabilization transitions and
 cleanup ownership live in `<state-dir>/recovery/`. Both the daemon and the
 independent checker must use the same configuration path and state directory.
 The default state directory is `/var/lib/velvet`. For a custom systemd state
-directory, also update the Babel unit's launch-description path and the unit's
-writable paths. Generated Babel configuration
+directory, update the external supervisor and the Babel unit's launch-description
+and writable paths. See the [supervisor contract](packaging/README.md#external-babel-supervisor).
+Use `velvetd --check --config node.json` to validate NodeSpec and its generated
+Babel configuration without starting services or writing persistent state.
+Generated Babel configuration
 and its launch description are replaced when their contents change. The
 manager still checks the live daemon and repairs missing or modified files.
 
@@ -603,29 +607,12 @@ with `journalctl --namespace=velvet`. See the
 
 ### OpenWrt with procd
 
-Install the three executable scripts from [packaging/openwrt](packaging/openwrt)
-in `/etc/init.d/`, put `velvetd` and `velvetctl` in `/usr/sbin/`, and set
-`babel.executable` to the installed Babel binary in `/etc/velvet/node.json`.
-The scripts keep agreements, recovery episodes and Babel state under
-`/etc/velvet/state` on the writable overlay. Ensure `/run` resolves to tmpfs.
-On images without `/run`, a symlink from `/run` to `/var/run` provides this
-layout when `/var/run` is in RAM. When upgrading a device that already keeps
-Durable agreements elsewhere, reuse that persistent directory in all three
-scripts or copy its contents before switching services.
-
-```sh
-/etc/init.d/velvet-babel enable
-/etc/init.d/velvet enable
-/etc/init.d/velvet-recovery enable
-/etc/init.d/velvet start
-/etc/init.d/velvet-recovery start
-```
-
-Fabric starts a named procd Babel instance per UUID. procd captures its stdout
-and stderr independently of Fabric. With the normal binary name, use
-`logread -e babel-rs`. OpenWrt's `system.@system[0].log_size` sets the shared
-logd ring size in KiB. File logging or remote forwarding follows the device's
-logging configuration.
+The `velvet-tools` repository provides the transactional OpenWrt installer,
+procd scripts and external supervisor. It keeps persistent state under
+`/etc/velvet/state` and runtime files in tmpfs. procd captures the Babel
+process's stdout and stderr independently of Fabric. Use `logread -e babel-rs`
+for its messages. On OpenWrt, `system.@system[0].log_size` sets the shared logd
+ring size in KiB.
 
 When velvetd launches Babel directly, it sets `BABEL_RS_LOG_FILE` to
 `/run/velvet-babel/<uuid>/babel-rs.log`. Babel owns rotation and keeps its

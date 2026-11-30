@@ -1,0 +1,19 @@
+#!/bin/sh
+set -eu
+
+[ "$#" -eq 3 ] || exit 2
+case "$2" in
+	''|*[!0-9a-f-]*) exit 2 ;;
+esac
+[ "$3" = "/var/lib/velvet/$2/babel-service.json" ] || exit 2
+unit="velvet-babel@$2.service"
+case "$1" in
+	ensure)
+		[ -f "$3" ] || exit 2
+		exec systemctl enable --now "$unit"
+		;;
+	stop)
+		exec systemctl disable --now "$unit"
+		;;
+	*) exit 2 ;;
+esac

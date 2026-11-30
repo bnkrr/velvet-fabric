@@ -107,7 +107,7 @@ def setup():
         cp = R / f'{n}.json'
         cp.write_text(json.dumps(cfg))
         cp.chmod(384)
-        body = (T / 'velvetd.service').read_text().replace(' velvet-recovery.timer', '').replace('/usr/bin/velvetd', str(R / 'velvetd')).replace('/etc/velvet/node.json', str(cp)).replace('ReadWritePaths=/etc/velvet', '').replace('WatchdogSec=60s', 'WatchdogSec=12s').replace('[Service]', f'[Service]\nNetworkNamespacePath=/run/netns/{P}-{n}').replace('--babel-systemd', '--babel-systemd --reconcile-interval 2s --recovery-window 45s --recovery-stable 10s')
+        body = (T / 'velvetd.service').read_text().replace(' velvet-recovery.timer', '').replace('/usr/bin/velvetd', str(R / 'velvetd')).replace('/etc/velvet/node.json', str(cp)).replace('ReadWritePaths=/etc/velvet', '').replace('WatchdogSec=60s', 'WatchdogSec=12s').replace('[Service]', f'[Service]\nNetworkNamespacePath=/run/netns/{P}-{n}').replace('/usr/libexec/velvet-babel-supervisor', f'{T}/velvet-babel-supervisor --reconcile-interval 2s --recovery-window 45s --recovery-stable 10s')
         install_unit(unit(n), body)
         b = (T / 'velvet-babel@.service').read_text().replace('/usr/bin/velvetd', str(R / 'velvetd')).replace('[Service]', f'[Service]\nNetworkNamespacePath=/run/netns/{P}-{n}')
         install_unit(bu(n), b.replace('%i', cfg['node']['uid']['uuid']))
@@ -319,6 +319,7 @@ with tempfile.TemporaryDirectory(prefix='velvet-resilience-', dir='/var/lib') as
         (R / name).chmod(0o755)
     for name in ('velvetd.service', 'velvet-babel@.service', 'velvet-recovery.service'):
         shutil.copyfile(source / 'packaging/systemd' / name, T / name)
+    shutil.copy(source / 'packaging/systemd/velvet-babel-supervisor', T)
     try:
         setup()
         dynamic_test() if DYNAMIC else test()

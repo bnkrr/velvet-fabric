@@ -196,12 +196,17 @@ func (m *Manager) runOnce(ctx context.Context) error {
 	}
 }
 
-func (m *Manager) installConfig(ctx context.Context, data []byte) error {
-	executable, err := resolveExecutable(m.plan.Executable)
+// CheckConfig validates the generated configuration without touching instance state.
+func CheckConfig(ctx context.Context, plan *reconcile.BabelPlan) error {
+	return checkConfig(ctx, plan.Executable, "", Render(plan, nil))
+}
+
+func checkConfig(ctx context.Context, command, directory string, data []byte) error {
+	executable, err := resolveExecutable(command)
 	if err != nil {
 		return err
 	}
-	candidate, err := os.CreateTemp(filepath.Dir(m.plan.ConfigPath), ".babel-check-*")
+	candidate, err := os.CreateTemp(directory, ".babel-check-*")
 	if err != nil {
 		return err
 	}
@@ -215,6 +220,13 @@ func (m *Manager) installConfig(ctx context.Context, data []byte) error {
 	}
 	if output, err := exec.CommandContext(ctx, executable, "check", "--config", candidate.Name()).CombinedOutput(); err != nil {
 		return fmt.Errorf("babel-rs rejected generated config: %w: %s", err, bytes.TrimSpace(output))
+	}
+	return nil
+}
+
+func (m *Manager) installConfig(ctx context.Context, data []byte) error {
+	if err := checkConfig(ctx, m.plan.Executable, filepath.Dir(m.plan.ConfigPath), data); err != nil {
+		return err
 	}
 	return writeAtomic(m.plan.ConfigPath, data, 0600)
 }

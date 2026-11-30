@@ -18,7 +18,7 @@ publishing its GitHub Release happens afterward.
    commit and an unused tag, followed by validation of that tag.
 4. Build archives from a clean export of that exact commit, using the release
    version and `-trimpath -buildvcs=false`. Include both binaries, documentation,
-   packaging examples, the offline configuration editor, `CHANGELOG.md`,
+   packaging examples (including the executable systemd supervisor), the offline configuration editor, `CHANGELOG.md`,
    `VERSION` and `BUILDINFO.json`; record the commit,
    toolchain, architecture and compatible Babel version. Normalize archive
    ownership and exclude local paths, credentials and deployment identifiers.

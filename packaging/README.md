@@ -7,7 +7,8 @@ Run the following commands from the extracted archive directory:
 ```sh
 sudo install -m 0755 velvetd velvetctl /usr/bin/
 sudo install -d -m 0700 /etc/velvet
-sudo install -m 0644 packaging/systemd/* /etc/systemd/system/
+sudo install -m 0644 packaging/systemd/*.service packaging/systemd/*.timer /etc/systemd/system/
+sudo install -D -m 0755 packaging/systemd/velvet-babel-supervisor /usr/libexec/velvet-babel-supervisor
 ```
 
 For dynamic routing, install Babel 0.8.3 separately and set `babel.executable`
@@ -44,7 +45,7 @@ directory across binary replacements; it contains identity and recovery state.
 
 Back up the current configuration, persistent state and previous binaries.
 Read the [migration notes](../CHANGELOG.md), install both Fabric binaries and
-the compatible Babel binary, replace all four unit files, then run
+the compatible Babel binary, install the supervisor and replace all four unit files, then run
 `systemctl daemon-reload`.
 
 Restart Fabric with `systemctl restart velvetd.service`. If the Babel binary
@@ -64,3 +65,32 @@ peers or disable Babel through configuration and reload to revoke those resource
 The recovery timer retires this instance's kernel resources after a continuous
 local recovery failure (30 minutes by default); normal stops do not start this
 deadline. See [operations](../README.md#operations) for recovery overrides.
+
+## External Babel supervisor
+
+Pass `--babel-supervisor /absolute/program` when another local process manager
+must supervise Babel. Fabric calls the program directly with three arguments:
+
+```text
+PROGRAM ensure UUID /absolute/state/UUID/babel-service.json
+PROGRAM stop   UUID /absolute/state/UUID/babel-service.json
+```
+
+`ensure` registers and starts one independent service for that UUID. It may be
+called repeatedly. Return success once the registration is in effect. Fabric
+waits for the Babel control socket and owns validation and configuration
+reloads. The application or unit can launch Babel by executing
+`velvetd --babel-exec DESCRIPTION`. Fabric stores the plan and the independent
+supervisor's program path in the description so retirement can work even when
+NodeSpec cannot be read.
+
+`stop` removes the registration and waits for that UUID's process to stop.
+It must succeed if the service is already absent and must prevent respawn and
+boot activation. Fabric writes `Disabled: true` into the description before
+calling the supervisor. The launcher treats this as a successful exit. Service
+managers that enumerate descriptions at boot should skip disabled records.
+A normal velvetd exit does not call `stop`.
+
+The shipped systemd helper and template use `/var/lib/velvet` and
+`velvet-babel@UUID.service`. For a custom `--state-dir`, install a helper and
+unit that both use that path.

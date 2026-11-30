@@ -51,7 +51,7 @@ var errRunnerDidNotStop = errors.New("runtime did not stop after cancellation")
 
 // releaseVersion is set by release builds with -ldflags '-X main.releaseVersion=...'.
 var releaseVersion string
-var systemdBabel, procdBabel bool
+var babelSupervisor string
 var stateDir = reconcile.DefaultStateDir
 var errNamespaceOwned = errors.New("another velvetd already owns this network namespace")
 
@@ -61,8 +61,8 @@ func main() {
 	recoveryWindow := flag.Duration("recovery-window", 30*time.Minute, "maximum continuous local recovery failure")
 	recoveryStable := flag.Duration("recovery-stable", time.Minute, "healthy maintenance required to end a failure episode")
 	babelExec := flag.String("babel-exec", "", "execute an independent Babel service from its launch description")
-	flag.BoolVar(&procdBabel, "babel-procd", false, "manage Babel using its independent OpenWrt procd instance")
-	flag.BoolVar(&systemdBabel, "babel-systemd", false, "manage Babel using its independent systemd unit")
+	flag.StringVar(&babelSupervisor, "babel-supervisor", "", "absolute path to an independent Babel supervisor program")
+	check := flag.Bool("check", false, "check NodeSpec and generated Babel config without starting services")
 	flag.StringVar(&stateDir, "state-dir", reconcile.DefaultStateDir, "absolute location of persistent node state")
 	configPath := flag.String("config", "", "path to a NodeSpec JSON file")
 	controlPath := flag.String("control-socket", "", "Unix control socket (default: per-node runtime directory)")
@@ -80,9 +80,6 @@ func main() {
 		fmt.Println(version())
 		return
 	}
-	if systemdBabel && procdBabel {
-		log.Fatal("select a single Babel service manager")
-	}
 	if *configPath == "" {
 		fmt.Fprintln(os.Stderr, "velvetd: --config is required")
 		os.Exit(2)
@@ -96,6 +93,16 @@ func main() {
 	}
 	if !filepath.IsAbs(stateDir) {
 		log.Fatal("--state-dir must be absolute")
+	}
+	if babelSupervisor != "" && !filepath.IsAbs(babelSupervisor) {
+		log.Fatal("--babel-supervisor must be absolute")
+	}
+	if *check {
+		err := checkConfiguration(*configPath)
+		if err != nil {
+			log.Fatal(err)
+		}
+		return
 	}
 	tracker, err := recovery.New(stateDir, *configPath, *recoveryWindow, *recoveryStable)
 	if err != nil {
@@ -287,18 +294,28 @@ func main() {
 	}
 }
 
+func checkConfiguration(path string) error {
+	nodeSpec, err := spec.Check(path)
+	if err != nil {
+		return err
+	}
+	desired, err := reconcile.BuildDesiredStateIn(nodeSpec, stateDir)
+	if err != nil || desired.Babel == nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return babel.CheckConfig(ctx, desired.Babel)
+}
+
 func loadDesired(path string) (*reconcile.DesiredState, error) {
 	nodeSpec, err := spec.Load(path)
 	if err != nil {
 		return nil, err
 	}
 	desired, err := reconcile.BuildDesiredStateIn(nodeSpec, stateDir)
-	if err == nil && desired.Babel != nil && systemdBabel {
-		desired.Babel.ServiceName = "velvet-babel@" + desired.UUID.String() + ".service"
-	}
-	if err == nil && desired.Babel != nil && procdBabel {
-		desired.Babel.Procd = true
-		desired.Babel.ServiceName = desired.UUID.String()
+	if err == nil && desired.Babel != nil {
+		desired.Babel.Supervisor = babelSupervisor
 	}
 	return desired, err
 }

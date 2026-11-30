@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+- Use `velvetd --babel-supervisor /absolute/program` for external Babel
+  supervision. The program receives `ensure` or `stop`, the node UUID and
+  the launch description. Direct supervision remains the default.
+- Install the new systemd supervisor alongside the updated units. OpenWrt
+  installations use the procd scripts in `velvet-tools/platform/openwrt`.
+  Replace the former `--babel-systemd` and `--babel-procd` flags when updating
+  existing service definitions.
+- Run `velvetd --check --config node.json` to validate the NodeSpec and
+  generated Babel configuration before applying a release.
+- Pair with Babel 0.8.3 as pinned in `tests/babel-revision`. Recovery and
+  warm-link bookkeeping reduce persistent writes during normal operation.
+
 ## 0.7.1
 
 - Scope business routes to their owning Domain. Access return prefixes use

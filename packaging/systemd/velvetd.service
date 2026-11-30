@@ -6,7 +6,7 @@ Wants=network-pre.target velvet-recovery.timer
 
 [Service]
 Type=notify
-ExecStart=/usr/bin/velvetd --config /etc/velvet/node.json --babel-systemd
+ExecStart=/usr/bin/velvetd --config /etc/velvet/node.json --babel-supervisor /usr/libexec/velvet-babel-supervisor
 ExecReload=/bin/kill -HUP $MAINPID
 ExecStopPost=/usr/bin/velvetd --config /etc/velvet/node.json --recovery-record
 WatchdogSec=60s

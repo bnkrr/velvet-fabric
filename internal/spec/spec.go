@@ -221,9 +221,18 @@ func (a Announcement) MarshalJSON() ([]byte, error) {
 	return json.Marshal(expanded(a))
 }
 
+// Check validates a NodeSpec without persisting a generated identity.
+func Check(path string) (*NodeSpec, error) {
+	return load(path, false)
+}
+
 // Load reads and validates a NodeSpec. If node.uid.uuid is absent, Load creates
 // a UUIDv4 and atomically writes the complete config back to the same path.
 func Load(path string) (*NodeSpec, error) {
+	return load(path, true)
+}
+
+func load(path string, persistIdentity bool) (*NodeSpec, error) {
 	contents, metadata, err := readConfig(path)
 	if err != nil {
 		return nil, err
@@ -240,7 +249,7 @@ func Load(path string) (*NodeSpec, error) {
 	if err := nodeSpec.Validate(); err != nil {
 		return nil, err
 	}
-	if generated {
+	if generated && persistIdentity {
 		if err := writeAtomic(path, metadata, nodeSpec); err != nil {
 			return nil, fmt.Errorf("persist generated node UUID: %w", err)
 		}
