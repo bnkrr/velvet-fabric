@@ -348,6 +348,59 @@ routes cover managed return prefixes and each source table's default. Valid
 static or Babel paths win; losing a remote path cannot fall through to the host's
 main/default route. Unmanaged host traffic retains the host's existing policy.
 
+## Host firewall and forwarding
+
+Every Core that can be a next hop needs to forward IPv4 and IPv6 between its
+Fabric Links. This includes a bootstrap node with Dynamic Links turned off.
+Babel may select a different next hop after a failure or a new adjacency.
+The routed VFP exchange that establishes a direct Link must itself be able to
+cross the existing path. A working Babel adjacency proves neighbour reachability.
+Traffic sourced on the intermediate node exercises its output chain. Testing
+its forward chain requires sending a packet through it.
+
+| Traffic | Where to permit it | What needs to pass |
+| --- | --- | --- |
+| WireGuard and public probes | Underlay input/output on the intended interface | UDP on the static peer ports and the Dynamic-Link probe/listen ports used by this node. Size any inbound range to match the configured listeners. |
+| Direct neighbours | Local input/output on each Fabric Link | IPv6 link-local VFP discovery and liveness over UDP, including discovery to `ff02::1`, and VFP negotiation over TCP. With Babel enabled, allow its UDP unicast and multicast traffic (default port 6696, group `ff02::1:6`). Link-local traffic stays on its Link. |
+| Routed VFP | Local input/output at the endpoints and forwarding at **every** intermediate Core | Between Fabric node IPv6 loopbacks, allow TCP sessions for negotiation and UDP for admission queries and notifications. Both use `fabric.vfp_port` (default 58420). Keep these listeners reachable only through the Fabric. |
+| Routed payload and network errors | Forwarding between Fabric Links | Both directions for the IPv4/IPv6 traffic carried by the node, including ICMP errors such as IPv6 Packet Too Big. A reply can take a different path. |
+| Access, LAN and Internet | At the boundary between the Fabric Link and the specific external interface or IPsec policy | Apply the site's permitted sources, destinations and NAT at the Access or exit. Domain source prefixes select routing views. They confer no firewall permission. |
+
+The site owns the host firewall. A Core with dedicated public uplinks can
+use this dual-stack nftables policy when **every other interface is trusted
+for forwarding**. In this example all public interfaces have names beginning
+with `eth`. Choose a pattern that covers the site's public uplinks.
+
+```nft
+chain forward_guard {
+    type filter hook forward priority filter; policy accept;
+    ct state invalid drop
+    ct state established,related accept
+    iifname "eth*" drop
+}
+```
+
+Public replies can return to the exit that performed SNAT. Traffic arriving
+on an internal interface can take a new next hop, including a newly created
+Fabric Link, without a firewall change. This also permits a valid return packet
+to traverse a different Core with no state for the original request.
+The transit policy needs no list of peer addresses or Domain source prefixes.
+
+Place exceptions for approved public-side forwarding before the uplink drop.
+For example, decrypted IPsec Access traffic can retain its public ingress
+interface. Match its inbound IPsec security path and its assigned source pool.
+On a single-arm router where LAN and upstream share an interface, use the
+site's zone, source and mapping rules. Enable `net.ipv4.ip_forward` and
+`net.ipv6.conf.all.forwarding` on transit nodes. Local services and egress NAT
+have separate input and postrouting rules.
+
+To verify transit, initiate traffic **between two other nodes** across the
+router. For routed VFP, look up the destination loopback using the sender's
+loopback and incoming Link (`ip -6 route get DST from SRC iif IN_LINK`).
+Observe the same TCP or UDP exchange on the incoming and selected outgoing
+Links. At either endpoint, check for a committed Dynamic Link to verify that
+the subsequent underlay probes and WireGuard handshake also succeeded.
+
 ## Dynamic routing
 
 The `babel` section is optional. When present, `enabled` is required and
@@ -456,8 +509,13 @@ the node identity. An invalid/unwritable counter prevents startup rather than
 publishing an older revision. Receiver caches are in memory; after process
 restart an unknown peer can be negotiated again within the local budget.
 
-Each discovery task first exchanges baseline hints and fresh UDP receive keys
-over routed VFP. Each endpoint then runs its own inference over local evidence,
+Each Proposal advertises one observed IP and the newly reserved UDP port. After
+an ordinary failure, the next Proposal to that peer prefers an observed IP it
+has yet to try in this round. The acceptor replies in the proposed address
+family, using a matching observation or the local source address of its route
+to the proposed endpoint.
+The peers exchange these hints and fresh UDP receive keys over routed VFP.
+Each endpoint then runs its own inference over local evidence,
 exchanges bounded candidate batches, and sends encrypted one-way public UDP
 probes. Observation reports return through Fabric; invalid and replayed probes
 receive no response. Failed candidate rounds may actively measure the static

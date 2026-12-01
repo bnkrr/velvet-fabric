@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.8.1
+
+- Reply to Dynamic Link Proposals in the proposed address family. Prefer a
+  matching endpoint observation, then try the local source address of the
+  route to the proposed endpoint. An unavailable family gets an ordinary
+  Decline so the initiator can retry.
+- On a new Proposal to the same peer after an ordinary failure, prefer an
+  observed IP that has yet to be tried in the current round. Bind a locally
+  assigned candidate to its exact address, including a secondary IPv4 address.
+- Document forwarding requirements for routed VFP and transit Core nodes.
+  This release uses the existing NodeSpec, VFP message format and Babel 0.8.3.
+
 ## 0.8.0
 
 - Use `velvetd --babel-supervisor /absolute/program` for external Babel

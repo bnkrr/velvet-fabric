@@ -62,7 +62,7 @@ func stopAttempt(attempt *dynamicAttempt) {
 	}
 }
 
-func (d *dynamicLinkEngine) deferCleanupLocked(remote uuid.UUID, plan reconcile.LinkPlan, reason string) {
+func (d *dynamicLinkEngine) deferCleanupLocked(remote uuid.UUID, plan reconcile.LinkPlan, reason string, failedIP netip.Addr) {
 	d.cancelDeferredCleanupLocked(remote)
 	cleanup := &dynamicCleanup{plan: plan}
 	cleanup.timer = time.AfterFunc(dynamicResponseTimeout, func() {
@@ -77,6 +77,11 @@ func (d *dynamicLinkEngine) deferCleanupLocked(remote uuid.UUID, plan reconcile.
 		if attempt := d.attempts[remote]; attempt != nil && attempt.plan.InterfaceName == plan.InterfaceName {
 			d.mu.Unlock()
 			return
+		}
+		if failedIP.IsValid() {
+			if target := d.targetForPeerLocked(remote); target != nil {
+				target.recordFailedIP(failedIP)
+			}
 		}
 		d.mu.Unlock()
 		d.removeInterface(plan, reason)

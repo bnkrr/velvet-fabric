@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"maps"
 	"net/netip"
 	"path/filepath"
 	"sync"
@@ -300,6 +301,7 @@ func (r *Runner) InheritDynamic(previous *Runner) {
 	}
 	for addr, target := range d.targets {
 		copy := *target
+		copy.failedIPs = maps.Clone(target.failedIPs)
 		copy.dialing = false
 		copy.pendingQuery = false
 		r.policySeed[addr] = &copy

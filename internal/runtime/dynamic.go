@@ -50,12 +50,13 @@ const (
 // the same committed Link within its deadline; it never restarts inference.
 // See dynamic_engine.go for candidate preparation and the terminal decision.
 type dynamicLinkEngine struct {
-	listenProbe probeListener
-	probeSource func(netip.AddrPort) (netip.Addr, error)
-	runner      *Runner
-	ctx         context.Context
-	cancel      context.CancelFunc
-	workers     sync.WaitGroup
+	listenProbe    probeListener
+	probeSource    func(netip.AddrPort) (netip.Addr, error)
+	interfaceAddrs func() ([]net.Addr, error)
+	runner         *Runner
+	ctx            context.Context
+	cancel         context.CancelFunc
+	workers        sync.WaitGroup
 
 	// Resource operations take resourceMu before mu. Keep it across removal
 	// and reuse of an interface, while releasing mu during kernel cleanup.
@@ -84,6 +85,7 @@ type dynamicTarget struct {
 	uid           uuid.UUID
 	bound         bool // learned through OPEN/NODE_STATE, not a UDP query
 	failures      uint8
+	failedIPs     map[netip.Addr]struct{}
 	nextAttempt   time.Time
 	nextQuery     time.Time
 	nextUpdate    time.Time
@@ -118,9 +120,10 @@ type dynamicCleanup struct {
 
 func newDynamicLinkEngine(runner *Runner) *dynamicLinkEngine {
 	return &dynamicLinkEngine{
-		runner:      runner,
-		resourceMu:  &runner.links.resourceMu,
-		probeSource: probe.Source,
+		runner:         runner,
+		resourceMu:     &runner.links.resourceMu,
+		probeSource:    probe.Source,
+		interfaceAddrs: net.InterfaceAddrs,
 		listenProbe: func(ctx context.Context, local netip.AddrPort, r *probe.Receiver, f func(probe.Received)) (probeSocket, error) {
 			return probe.Listen(ctx, local, r, f)
 		},

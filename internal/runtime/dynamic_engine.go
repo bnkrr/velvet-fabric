@@ -3,11 +3,11 @@ package runtime
 import (
 	"context"
 	"errors"
-	"github.com/google/uuid"
+	"net/netip"
 	"slices"
 	"time"
 
-	"github.com/velvet-fabric/velvet-fabric/internal/inference"
+	"github.com/google/uuid"
 	"github.com/velvet-fabric/velvet-fabric/internal/reconcile"
 	"github.com/velvet-fabric/velvet-fabric/internal/vfp/engine"
 	"github.com/velvet-fabric/velvet-fabric/internal/vfp/message"
@@ -20,17 +20,13 @@ import (
 // belongs to a superseded Proposal, not a retry of a failed Candidate.
 // Requires resourceMu and mu. Even on error the caller owns the returned Attempt
 // and must pass it to fallbackLocked before releasing the locks.
-func (d *dynamicLinkEngine) prepareAttemptLocked(session *engine.Session, operationID [16]byte, localProposal bool, reserved reconcile.LinkPlan) (*dynamicAttempt, error) {
+func (d *dynamicLinkEngine) prepareAttemptLocked(session *engine.Session, operationID [16]byte, localProposal bool, reserved reconcile.LinkPlan, hint initialHint) (*dynamicAttempt, error) {
 	attempt := &dynamicAttempt{
 		remote: session.RemoteUID.UUID, operationID: operationID, localProposal: localProposal,
-		plan: reserved, session: session, state: dynamicPreparing,
+		plan: reserved, session: session, state: dynamicPreparing, candidate: netip.AddrPortFrom(hint.ip, 0),
 	}
 	d.attempts[attempt.remote] = attempt
-	hint, ok := inference.Baseline(d.evidence, 1)
-	if !ok {
-		return attempt, errors.New("cannot infer Candidate from Endpoint Evidence")
-	}
-	u, err := d.prepareUDP(attempt, hint)
+	u, err := d.prepareUDP(attempt, hint.source)
 	if err != nil {
 		return attempt, err
 	}
@@ -52,11 +48,7 @@ func (d *dynamicLinkEngine) prepareAttemptLocked(session *engine.Session, operat
 	}
 	attempt.plan.ListenPort = int(u.primary.Endpoint().Port())
 	attempt.plan.Probing = true
-	candidate, ok := inference.Baseline(d.evidence, attempt.plan.ListenPort)
-	if !ok {
-		return attempt, errors.New("cannot infer Candidate")
-	}
-	attempt.candidate = candidate
+	attempt.candidate = netip.AddrPortFrom(hint.ip, uint16(attempt.plan.ListenPort))
 	d.runner.log(Event{Event: "velvet-udp-probe", Status: "prepared", RemoteUID: attempt.remote.String(), Interface: attempt.plan.InterfaceName, LocalEndpoint: u.primary.Endpoint().String()})
 	return attempt, nil
 }
@@ -67,6 +59,9 @@ func (d *dynamicLinkEngine) prepareAttemptLocked(session *engine.Session, operat
 func (d *dynamicLinkEngine) configureAttemptLocked(attempt *dynamicAttempt, value message.Message) error {
 	if !d.candidateAllowed(value.Endpoint) {
 		return errors.New("remote Candidate rejected")
+	}
+	if value.Endpoint.Addr().Is4() != attempt.candidate.Addr().Is4() {
+		return errors.New("remote Candidate address family differs from local Candidate")
 	}
 	if value.ProbeKey == [32]byte{} {
 		return errors.New("missing probe receive key")
@@ -122,6 +117,7 @@ func (d *dynamicLinkEngine) commitAttemptLocked(attempt *dynamicAttempt) {
 	attempt.state = dynamicUp
 	if t := d.targetForPeerLocked(attempt.remote); t != nil {
 		t.failures = 0
+		t.failedIPs = nil
 		t.nextAttempt = time.Time{}
 	}
 	if attempt.localProposal && attempt.session != nil {
@@ -146,16 +142,23 @@ func (d *dynamicLinkEngine) commitAttemptLocked(attempt *dynamicAttempt) {
 // mu. Decline alone defers removal to allow a crossing winning Proposal to reuse
 // the reservation; that protocol race does not keep the failed Attempt alive.
 func (d *dynamicLinkEngine) fallbackLocked(attempt *dynamicAttempt, reason string) *reconcile.LinkPlan {
+	return d.finishFailedAttemptLocked(attempt, reason, true)
+}
+
+func (d *dynamicLinkEngine) finishFailedAttemptLocked(attempt *dynamicAttempt, reason string, rotate bool) *reconcile.LinkPlan {
 	if !d.isCurrentAttemptLocked(attempt) {
 		return nil
 	}
-	d.discardAttemptLocked(attempt.remote, attempt)
 	if t := d.targetForPeerLocked(attempt.remote); t != nil {
+		if rotate && attempt.localProposal && attempt.state <= dynamicAttempting {
+			t.recordFailedIP(attempt.candidate.Addr())
+		}
 		next := time.Now().Add(retryDelay(t.failures))
 		if next.After(t.nextAttempt) {
 			t.nextAttempt = next
 		}
 	}
+	d.discardAttemptLocked(attempt.remote, attempt)
 	if attempt.localProposal && attempt.session != nil {
 		_ = attempt.session.Close()
 	}

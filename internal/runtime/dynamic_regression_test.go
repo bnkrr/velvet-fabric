@@ -42,6 +42,7 @@ func dynamicFixture(t *testing.T, backend *runtimeBackend) (*dynamicLinkEngine, 
 	}
 	d := newDynamicLinkEngine(runner)
 	runner.dynamic = d
+	d.interfaceAddrs = func() ([]net.Addr, error) { return nil, nil }
 	d.probeSource = func(netip.AddrPort) (netip.Addr, error) { return netip.MustParseAddr("127.0.0.1"), nil }
 	d.listenProbe = func(_ context.Context, local netip.AddrPort, _ *probe.Receiver, _ func(probe.Received)) (probeSocket, error) {
 		if local.Port() == 0 {

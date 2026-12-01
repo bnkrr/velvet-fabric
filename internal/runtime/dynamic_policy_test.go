@@ -218,11 +218,20 @@ func TestReloadPreservesBudgetsAndQueuesNewPolicy(t *testing.T) {
 	state.nextAttempt = time.Now().Add(time.Hour)
 	state.nextQuery = time.Now().Add(2 * time.Hour)
 	state.policy = &message.DynamicLinkPolicy{Revision: 50, Accept: false}
+	failedIP := netip.MustParseAddr("192.0.2.1")
+	state.recordFailedIP(failedIP)
 	next := &Runner{Desired: d.runner.Desired}
 	next.InheritDynamic(d.runner)
 	copy := next.policySeed[peer.RemoteLoopbackV6]
 	if copy == state || copy.nextAttempt != state.nextAttempt || copy.nextQuery != state.nextQuery || copy.policy.Revision != 50 {
 		t.Fatal("reload reset peer state")
+	}
+	if _, ok := copy.failedIPs[failedIP]; !ok {
+		t.Fatal("reload lost the peer's attempted IP")
+	}
+	clear(copy.failedIPs)
+	if _, ok := state.failedIPs[failedIP]; !ok {
+		t.Fatal("new generation changed the rollback snapshot")
 	}
 }
 

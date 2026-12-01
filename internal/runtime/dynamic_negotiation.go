@@ -3,8 +3,11 @@ package runtime
 import (
 	"bytes"
 	"context"
+	"errors"
+	"net/netip"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/velvet-fabric/velvet-fabric/internal/reconcile"
 	"github.com/velvet-fabric/velvet-fabric/internal/vfp/engine"
 	"github.com/velvet-fabric/velvet-fabric/internal/vfp/message"
@@ -53,16 +56,15 @@ func (d *dynamicLinkEngine) prepareOutbound(session *engine.Session) (*dynamicAt
 	remoteLoopback := session.RemoteLoopbackV6
 	// A policy update may arrive during TCP establishment. Recheck admission
 	// before allocating a fresh Attempt; receipt cannot reset its retry budget.
-	target := d.targets[remoteLoopback]
-	if target == nil {
-		target = &dynamicTarget{}
-		d.targets[remoteLoopback] = target
+	target := d.targetLocked(remoteLoopback, time.Now())
+	if target == nil || (target.uid != uuid.Nil && target.uid != remoteID) {
+		return nil, nil
 	}
 	target.uid, target.bound = remoteID, true
 	if !d.active() || (target.policy != nil && !target.policy.Accept) {
 		return nil, nil
 	}
-	if d.runner.durable.has(remoteID) || d.runner.hasDirectLink(remoteID) || d.attempts[remoteID] != nil {
+	if d.runner.durable.has(remoteID) || d.runner.hasDirectLink(remoteID) || d.attempts[remoteID] != nil || d.pendingCleanups[remoteID] != nil {
 		return nil, nil
 	}
 	if d.resourceCountLocked() >= maxDynamicLinks {
@@ -77,7 +79,11 @@ func (d *dynamicLinkEngine) prepareOutbound(session *engine.Session) (*dynamicAt
 	if err != nil {
 		return nil, err
 	}
-	attempt, err := d.prepareAttemptLocked(session, operationID, true, reconcile.LinkPlan{})
+	hint, ok := d.outboundHintLocked(target)
+	if !ok {
+		return nil, errors.New("cannot infer Candidate from Endpoint Evidence")
+	}
+	attempt, err := d.prepareAttemptLocked(session, operationID, true, reconcile.LinkPlan{}, hint)
 	if err != nil {
 		failure = err
 		cleanup = d.fallbackLocked(attempt, err.Error())
@@ -150,7 +156,21 @@ func (d *dynamicLinkEngine) prepareInbound(session *engine.Session, value messag
 	if current == nil && !pending && d.resourceCountLocked() >= maxDynamicLinks {
 		return nil
 	}
-	if len(d.evidence) == 0 {
+	if value.Endpoint.Port() == 0 || !candidateIP(value.Endpoint.Addr()) || value.ProbeKey == [32]byte{} || value.WGPublicKey == [32]byte(d.runner.Desired.PrivateKey.PublicKey()) {
+		return nil
+	}
+	if current != nil && current.state != dynamicRecovering && (current.state != dynamicProposing || !current.localProposal || bytes.Compare(d.runner.Desired.UUID[:], remoteID[:]) < 0) {
+		return nil
+	}
+	var retiringLink string
+	if current != nil && current.state == dynamicRecovering {
+		if value.OperationID == current.operationID {
+			return nil
+		}
+		retiringLink = current.plan.InterfaceName
+	}
+	hint, ok := d.inboundHintLocked(value.Endpoint, retiringLink)
+	if !ok {
 		return nil
 	}
 
@@ -158,9 +178,6 @@ func (d *dynamicLinkEngine) prepareInbound(session *engine.Session, value messag
 	// Only its fresh, valid routed Proposal can replace a recovering ordinary
 	// Link. Control loss alone still preserves the committed data plane.
 	if current != nil && current.state == dynamicRecovering {
-		if value.OperationID == current.operationID || value.ProbeKey == [32]byte{} || value.WGPublicKey == [32]byte(d.runner.Desired.PrivateKey.PublicKey()) {
-			return nil
-		}
 		d.discardAttemptLocked(remoteID, current)
 		d.mu.Unlock()
 		d.removeInterface(current.plan, "fresh Proposal replaces recovering Link")
@@ -179,9 +196,6 @@ func (d *dynamicLinkEngine) prepareInbound(session *engine.Session, value messag
 	if current != nil {
 		// In simultaneous proposals the smaller UUID wins. The other side keeps
 		// its reserved interface so the winning operation can reuse its ifindex.
-		if current.state != dynamicProposing || !current.localProposal || bytes.Compare(d.runner.Desired.UUID[:], remoteID[:]) < 0 {
-			return nil
-		}
 		plan = current.plan
 		d.discardAttemptLocked(remoteID, current)
 		// The losing outbound session no longer owns an Attempt. Closing it
@@ -195,7 +209,7 @@ func (d *dynamicLinkEngine) prepareInbound(session *engine.Session, value messag
 		plan = cleanup.plan
 	}
 	d.cancelDeferredCleanupLocked(remoteID)
-	attempt, err := d.prepareAttemptLocked(session, value.OperationID, false, plan)
+	attempt, err := d.prepareAttemptLocked(session, value.OperationID, false, plan, hint)
 	if err == nil {
 		err = d.configureAttemptLocked(attempt, value)
 	}
@@ -246,8 +260,13 @@ func (d *dynamicLinkEngine) handleDecline(session *engine.Session, value message
 	}
 	// The peer's winning simultaneous Proposal can cross this DECLINE. Delay
 	// deletion so it can reuse the ifindex and avoid a stale IPv6 zone cache.
-	if plan := d.fallbackLocked(attempt, "Proposal declined"); plan != nil {
-		d.deferCleanupLocked(attempt.remote, *plan, "Proposal declined")
+	// Count an ordinary decline only if no winning Proposal reused the plan.
+	if plan := d.finishFailedAttemptLocked(attempt, "Proposal declined", false); plan != nil {
+		var failedIP netip.Addr
+		if value.DeclineReason == message.DeclineOrdinary {
+			failedIP = attempt.candidate.Addr()
+		}
+		d.deferCleanupLocked(attempt.remote, *plan, "Proposal declined", failedIP)
 	}
 }
 

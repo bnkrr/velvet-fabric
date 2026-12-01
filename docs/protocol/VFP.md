@@ -990,14 +990,29 @@ participates when it wants the Link or permits inbound creation, accepts the
 initiator's Candidate, has no existing direct Link to that Node, and can
 reserve the required local resources.
 
-The initial baseline hint chooses the first locally
-available Endpoint Observation in stable Evidence-store order. Given
-Observation `A:old_port` and the actual listen port `P` reserved for the new
-userspace probe socket, it returns one initial Candidate `A:P`. It preserves the
-observed IP address and does not use either port from the Evidence mapping.
-Subsequent candidates and measurements follow Section 8.16. With no
-Evidence it cannot propose or accept an Attempt. The protocol carries no
-Candidate priority, confidence, source, or NAT classification.
+Each Proposal and Accept carries one initial Candidate. Both use the actual
+listen port reserved for the new userspace probe socket, even when the IP
+comes from an Endpoint Observation made on a different port. If the observed
+IP is assigned locally, the socket uses that IP as its source. A NAT mapping
+can give the socket a different observed IP to advertise.
+
+The initiator chooses among distinct, locally usable observed IPs in stable
+Evidence-store order. After an ordinary failed Attempt, its next Proposal to
+the same peer prefers an IP it has not tried in the current round. Once it
+has tried every available IP, it starts again in the same order. A single
+available IP can therefore be retried. Attempts to one peer do not consume
+another peer's choices. Establishing the Link clears that peer's history.
+A policy refusal or yielding to a simultaneous Proposal leaves the current
+choice available. With no usable observed IP, the initiator cannot propose.
+
+The acceptor MUST select an initial Candidate of the same IP address family
+as the Proposal. It prefers the first usable Endpoint Observation in that
+family. If none is available, it may use the same-family local source IP
+selected by its route to the proposed endpoint. The peers verify reachability
+through the discovery procedure in Section 8.16. An otherwise willing
+acceptor that cannot provide a usable same-family hint returns an ORDINARY
+Decline. The initiator treats an Accept in a different address family as a
+failed Attempt before starting UDP discovery.
 
 The automatic profile treats local `want_link(peer)` as persistent intent,
 independent of any finite Attempt. A failed Attempt retains the routed fallback
@@ -1034,7 +1049,7 @@ acceptor's frozen parameters:
 |---|---:|---|
 | `OPERATION_ID` | `1` | Exact value copied from the Proposal |
 | `WG_PUBLIC_KEY` | `1` | Acceptor's key for this Attempt |
-| `WG_ENDPOINT` | `1` | Acceptor initial hint |
+| `WG_ENDPOINT` | `1` | Acceptor initial hint, in the same address family as the Proposal's `WG_ENDPOINT` |
 | `PROBE_KEY` | `1` | Acceptor fresh receive key |
 
 `DYNAMIC_LINK_DECLINE` rejects the current Attempt and classifies the rejection:

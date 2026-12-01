@@ -47,16 +47,11 @@ type udpAttempt struct {
 	measured           map[inference.Measurement]bool
 }
 
-func (d *dynamicLinkEngine) prepareUDP(attempt *dynamicAttempt, hint netip.AddrPort) (*udpAttempt, error) {
+func (d *dynamicLinkEngine) prepareUDP(attempt *dynamicAttempt, source netip.Addr) (*udpAttempt, error) {
 	ctx, cancel := context.WithTimeout(d.ctx, 30*time.Second)
 	u := &udpAttempt{d: d, attempt: attempt, ctx: ctx, cancel: cancel, inbox: make(chan message.Control, 256), arrivals: make(chan probe.Received, 1024), sockets: map[netip.AddrPort]probeSocket{}, measured: map[inference.Measurement]bool{}}
 	var err error
 	u.receiver, err = probe.NewReceiver(attempt.operationID, time.Now().Add(30*time.Second))
-	if err != nil {
-		cancel()
-		return nil, err
-	}
-	source, err := d.probeSource(hint)
 	if err != nil {
 		cancel()
 		return nil, err

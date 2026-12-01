@@ -35,13 +35,3 @@ func NewEvidence(link string, localListenPort int, observed netip.AddrPort) (Evi
 		ObservedEndpoint: observed,
 	}, nil
 }
-
-// Baseline implements VFP v1's single-Candidate inference profile: select the
-// first Evidence in stable store order, retain its observed IP, and substitute
-// the listen port reserved for the tentative Link.
-func Baseline(evidence []Evidence, listenPort int) (netip.AddrPort, bool) {
-	if len(evidence) == 0 || !evidence[0].Valid() || listenPort < 1 || listenPort > 65535 {
-		return netip.AddrPort{}, false
-	}
-	return netip.AddrPortFrom(evidence[0].ObservedEndpoint.Addr(), uint16(listenPort)), true
-}
