@@ -374,6 +374,31 @@ ip netns exec "${ns_a}" ping -6 -c 1 -W 3 fd78:1234:5678::3 >/dev/null
 ip -n "${ns_b}" -details rule show | grep -q 'to 10.100.1.0/24 lookup 20000 proto 201'
 ip netns exec "${ns_a}" ping -c 1 -W 3 -I 10.100.1.1 192.168.20.1 >/dev/null
 
+assert_numbered_routes() {
+  test -z "$(ip -n "${ns_b}" -4 route show table main dev vl-b-a)"
+  test -z "$(ip -n "${ns_b}" -6 route show table main dev vl-b-a | grep -v '^fe80::/64 ' || true)"
+  test -z "$(ip -n "${ns_b}" -6 route show table main exact fd78:1234:5678::2/128)"
+  ip -n "${ns_b}" -o -4 addr show dev vl-b-a scope global | grep -q noprefixroute
+  ip -n "${ns_b}" -o -6 addr show dev vl-b-a scope global | grep -q noprefixroute
+  ip -n "${ns_b}" -6 route show table local exact fd78:1234:5678::2/128 | grep -q 'local .*dev vv-loop'
+  ip -n "${ns_b}" -4 route show table main exact 192.0.2.0/24 | grep -q 192.0.2.0/24
+  ip -n "${ns_a}" -6 route get "${b_control6}" oif vl-a-b | grep -q 'dev vl-a-b'
+}
+b_control6=$(ip -n "${ns_b}" -o -6 addr show dev vl-b-a scope link | awk 'NR == 1 {print $4}' | cut -d/ -f1)
+assert_numbered_routes
+
+# Simulate addresses left by an older version on a retained owned Link.
+ip -n "${ns_b}" -4 addr del "${b_link4}/30" dev vl-b-a
+ip -n "${ns_b}" -4 addr add "${b_link4}/30" dev vl-b-a
+ip -n "${ns_b}" -6 addr del "${b_link6}/126" dev vl-b-a
+ip -n "${ns_b}" -6 addr add "${b_link6}/126" dev vl-b-a nodad
+ip -n "${ns_b}" -4 route show table main dev vl-b-a proto kernel | grep -q '10.240.'
+ip -n "${ns_b}" -6 route show table main dev vl-b-a proto kernel | grep -q 'fd77:'
+start_cluster "${runtime}/a.json" warm-prefixes
+assert_numbered_routes
+ip netns exec "${ns_a}" ping -c 1 -W 3 "${b_link4}" >/dev/null
+ip netns exec "${ns_a}" ping -6 -c 1 -W 3 "${b_link6}" >/dev/null
+
 ip -n "${ns_a}" route add blackhole 203.0.113.0/24 table 20000 proto 204
 ip -n "${ns_a}" rule add priority 32000 to 203.0.113.0/24 lookup 20000 protocol 204
 

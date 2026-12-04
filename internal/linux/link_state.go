@@ -86,8 +86,8 @@ func (b *Backend) Materialize(ctx context.Context, state *reconcile.DesiredState
 	if !isExactlyOwnedWireGuardInterface(device, desired.OwnerAlias) {
 		return fmt.Errorf("interface %q is not owned by Link %q", desired.InterfaceName, desired.OwnerAlias)
 	}
-	if err := reconcileMaterializedAddresses(device, desired.BootstrapAddress, local); err != nil {
-		return err
+	if err := reconcileGlobalAddresses(device, local); err != nil {
+		return fmt.Errorf("reconcile Link addresses: %w", err)
 	}
 	wanted := materializedLinkRoutes(state, device.Attrs().Index, local, peerLoopbacks)
 	current, err := routesByProtocol(LinkProtocol)

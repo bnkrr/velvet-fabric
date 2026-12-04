@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.8.2
+
+- Set `noprefixroute` on numbered WireGuard Link addresses and the node
+  loopback. Linux keeps local delivery while Fabric manages adjacent routes
+  in its own routing table. The per-Link IPv6 link-local route remains
+  available for discovery and control traffic.
+- During reconciliation, remove and reassign older addresses that lack
+  the flag so their automatic prefix routes leave the main table. The
+  existing NodeSpec and Babel 0.8.3 configuration continue to work.
+
 ## 0.8.1
 
 - Reply to Dynamic Link Proposals in the proposed address family. Prefer a

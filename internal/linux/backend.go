@@ -154,8 +154,8 @@ func reconcileNodeLoopback(desired *reconcile.DesiredState) error {
 	if err != nil {
 		return err
 	}
-	if err := reconcileLoopbackAddresses(device, netip.PrefixFrom(desired.LoopbackV6, 128)); err != nil {
-		return err
+	if err := reconcileGlobalAddresses(device, []netip.Prefix{netip.PrefixFrom(desired.LoopbackV6, 128)}); err != nil {
+		return fmt.Errorf("reconcile node loopback addresses: %w", err)
 	}
 	if err := netlink.LinkSetUp(device); err != nil {
 		return fmt.Errorf("set loopback interface up: %w", err)

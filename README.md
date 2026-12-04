@@ -227,6 +227,11 @@ Link pools, peers accept an empty proposal and the Link remains unnumbered
 apart from its control address. Velvet control traffic and routed traffic do
 not require numbered Link addresses.
 
+Numbered Link addresses and the node loopback use `noprefixroute`. Linux
+retains local delivery for these addresses, and Velvet installs the explicit
+adjacent routes in its Fabric table. The per-Link `fe80::/64` kernel route
+supports scoped IPv6 discovery and control traffic on that WireGuard device.
+
 `link_addresses` contains Link network prefixes, not endpoint host addresses.
 The lower Node UUID receives the first host and the higher UUID the second. An
 explicit `/30` or `/126` requires the corresponding Fabric Link pool, must be

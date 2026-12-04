@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/vishvananda/netlink"
+	"golang.org/x/sys/unix"
 )
 
 var forwardingPaths = [...]string{
@@ -39,26 +40,6 @@ func verifyForwarding() error {
 	return nil
 }
 
-func reconcileLoopbackAddresses(device netlink.Link, wanted netip.Prefix) error {
-	addresses, err := netlink.AddrList(device, netlink.FAMILY_ALL)
-	if err != nil {
-		return fmt.Errorf("list node loopback addresses: %w", err)
-	}
-	for i := range addresses {
-		prefix, ok := prefixFromAddressIPNet(addresses[i].IPNet)
-		if !ok || prefix == wanted || prefix.Addr().IsLinkLocalUnicast() {
-			continue
-		}
-		if err := netlink.AddrDel(device, &addresses[i]); err != nil {
-			return fmt.Errorf("delete stale node loopback address %s: %w", prefix, err)
-		}
-	}
-	if err := netlink.AddrReplace(device, &netlink.Addr{IPNet: prefixIPNet(wanted)}); err != nil {
-		return fmt.Errorf("assign node loopback %s: %w", wanted, err)
-	}
-	return nil
-}
-
 func reconcileBootstrapAddress(device netlink.Link, wanted netip.Prefix) error {
 	addresses, err := netlink.AddrList(device, netlink.FAMILY_V6)
 	if err != nil {
@@ -73,32 +54,37 @@ func reconcileBootstrapAddress(device netlink.Link, wanted netip.Prefix) error {
 			return err
 		}
 	}
+	// Link-scoped unicast discovery and control traffic need the fe80::/64 route.
 	return netlink.AddrReplace(device, &netlink.Addr{IPNet: prefixIPNet(wanted)})
 }
 
-func reconcileMaterializedAddresses(device netlink.Link, bootstrap netip.Prefix, wanted []netip.Prefix) error {
-	wantedSet := make(map[netip.Prefix]struct{}, len(wanted)+1)
-	wantedSet[bootstrap] = struct{}{}
+func reconcileGlobalAddresses(device netlink.Link, wanted []netip.Prefix) error {
+	wantedSet := make(map[netip.Prefix]struct{}, len(wanted))
 	for _, prefix := range wanted {
 		wantedSet[prefix] = struct{}{}
-		if err := netlink.AddrReplace(device, &netlink.Addr{IPNet: prefixIPNet(prefix)}); err != nil {
-			return fmt.Errorf("assign negotiated address %s: %w", prefix, err)
-		}
 	}
 	addresses, err := netlink.AddrList(device, netlink.FAMILY_ALL)
 	if err != nil {
-		return err
+		return fmt.Errorf("list addresses: %w", err)
 	}
 	for i := range addresses {
 		prefix, ok := prefixFromAddressIPNet(addresses[i].IPNet)
 		if !ok || prefix.Addr().IsLinkLocalUnicast() {
 			continue
 		}
-		if _, keep := wantedSet[prefix]; keep {
+		if _, keep := wantedSet[prefix]; keep && addresses[i].Flags&unix.IFA_F_NOPREFIXROUTE != 0 {
 			continue
 		}
+		// Replacing the flags of a previous IPv4 address leaves its kernel route.
+		// Delete the old address before assigning it with NOPREFIXROUTE.
 		if err := netlink.AddrDel(device, &addresses[i]); err != nil {
-			return fmt.Errorf("delete stale negotiated address %s: %w", prefix, err)
+			return fmt.Errorf("delete address %s: %w", prefix, err)
+		}
+	}
+	for _, prefix := range wanted {
+		address := netlink.Addr{IPNet: prefixIPNet(prefix), Flags: unix.IFA_F_NOPREFIXROUTE}
+		if err := netlink.AddrReplace(device, &address); err != nil {
+			return fmt.Errorf("assign address %s: %w", prefix, err)
 		}
 	}
 	return nil
