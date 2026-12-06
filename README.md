@@ -670,7 +670,7 @@ with `journalctl --namespace=velvet`. See the
 
 ### OpenWrt with procd
 
-The `velvet-tools` repository provides the transactional OpenWrt installer,
+Loomplane's `tools/platform/openwrt/` directory provides the transactional OpenWrt installer,
 procd scripts and external supervisor. It keeps persistent state under
 `/etc/velvet/state` and runtime files in tmpfs. procd captures the Babel
 process's stdout and stderr independently of Fabric. Use `logread -e babel-rs`

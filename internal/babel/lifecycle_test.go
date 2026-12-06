@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"net"
 	"net/netip"
@@ -29,7 +30,11 @@ func TestBabelProcessHelper(t *testing.T) {
 		args = args[1:]
 	}
 	args = args[1:]
-	config, err := os.ReadFile(args[2])
+	options := flag.NewFlagSet(args[0], flag.ExitOnError)
+	configPath := options.String("config", "", "")
+	controlPath := options.String("control-socket", "", "")
+	_ = options.Parse(args[1:])
+	config, err := os.ReadFile(*configPath)
 	if err != nil {
 		os.Exit(2)
 	}
@@ -39,13 +44,13 @@ func TestBabelProcessHelper(t *testing.T) {
 		}
 		os.Exit(0)
 	}
-	if os.Getenv("BABEL_RS_LOG_FILE") != filepath.Join(filepath.Dir(args[4]), "babel-rs.log") {
+	if os.Getenv("BABEL_RS_LOG_FILE") != filepath.Join(filepath.Dir(*controlPath), "babel-rs.log") {
 		os.Exit(2)
 	}
 	if scenario == "early-exit" {
 		os.Exit(1)
 	}
-	listener, err := net.Listen("unix", args[4])
+	listener, err := net.Listen("unix", *controlPath)
 	if err != nil {
 		os.Exit(2)
 	}
@@ -70,7 +75,7 @@ func TestBabelProcessHelper(t *testing.T) {
 			if scenario == "reload-reject" {
 				ok = false
 			} else {
-				config, err = os.ReadFile(args[2])
+				config, err = os.ReadFile(*configPath)
 				if err != nil {
 					os.Exit(2)
 				}

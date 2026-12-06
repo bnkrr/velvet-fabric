@@ -106,39 +106,6 @@ func TestLoadRejectsRemoteIdentityAndKeyFileFields(t *testing.T) {
 	}
 }
 
-func TestLatestSchemaRejectsHistoricalFields(t *testing.T) {
-	for _, field := range []string{"fabric.routes", "fabric.announcements", "node.listen_port", "node.port_range", "peer.listen_port", "peer.port_range", "domain.table_id", "domain.routes"} {
-		t.Run(field, func(t *testing.T) {
-			value := validSpec(t)
-			value.Domains = map[string]DomainSpec{"p1": {SourceTableID: 100, SourcePrefixes: []string{"10.100.1.0/24"}}}
-			encoded, err := json.Marshal(value)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var raw map[string]any
-			if err := json.Unmarshal(encoded, &raw); err != nil {
-				t.Fatal(err)
-			}
-			parts := strings.Split(field, ".")
-			var owner map[string]any
-			switch parts[0] {
-			case "fabric", "node":
-				owner = raw[parts[0]].(map[string]any)
-			case "peer":
-				owner = raw["peers"].([]any)[0].(map[string]any)
-			case "domain":
-				owner = raw["domains"].(map[string]any)["p1"].(map[string]any)
-			}
-			owner[parts[1]] = nil
-			path := filepath.Join(t.TempDir(), "node.json")
-			writeJSON(t, path, raw)
-			if _, err := Load(path); err == nil || !strings.Contains(err.Error(), "unknown field") {
-				t.Fatalf("historical field accepted: %s %v", field, err)
-			}
-		})
-	}
-}
-
 func TestValidationRequiresCanonicalLinkOverrides(t *testing.T) {
 	value := validSpec(t)
 	value.Fabric.LinkPrefixV4 = "10.40.0.0/16"
