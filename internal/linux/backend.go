@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"os"
 	"sync"
 
 	"github.com/velvet-fabric/velvet-fabric/internal/reconcile"
@@ -50,9 +49,6 @@ func (b *Backend) Reconcile(ctx context.Context, desired *reconcile.DesiredState
 	b.kernelMu.Lock()
 	defer b.kernelMu.Unlock()
 
-	if os.Geteuid() != 0 {
-		return errors.New("velvetd must run as root or with equivalent network capabilities")
-	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -89,7 +85,7 @@ func (b *Backend) Reconcile(ctx context.Context, desired *reconcile.DesiredState
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := b.applyBootstrapLink(client, plan); err != nil {
+		if err := b.applyBootstrapLink(ctx, client, plan); err != nil {
 			return fmt.Errorf("peer %q: %w", plan.PeerName, err)
 		}
 	}

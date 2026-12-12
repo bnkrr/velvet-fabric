@@ -256,7 +256,11 @@ inside it, and replaces only that address family's derived prefix.
 Velvet also derives the local interface name, IPv6 node loopback, and
 the actual WireGuard per-Link PSK. Explicit optional values replace only their
 matching defaults. `fabric.vfp_port` and `node.loopback_address_v6` are optional
-overrides. Endpoint candidates are tried in order; a candidate without a fresh
+overrides. Endpoint candidates are tried in order. If a name cannot be resolved,
+Velvet tries the next candidate during the same reconciliation. DNS has a shared
+five-second budget per Link and literal addresses remain usable after it expires.
+If no configured address resolves, reconciliation reports the failed candidates.
+A candidate without a fresh
 WireGuard handshake is rotated after a bounded interval, while a successful
 handshake retains the working endpoint, including authenticated roaming outside
 the configured list. After that endpoint becomes stale, even a single configured
@@ -412,7 +416,12 @@ For example, decrypted IPsec Access traffic can retain its public ingress
 interface. Match its inbound IPsec security path and its assigned source pool.
 On a single-arm router where LAN and upstream share an interface, use the
 site's zone, source and mapping rules. Enable `net.ipv4.ip_forward` and
-`net.ipv6.conf.all.forwarding` on transit nodes. Local services and egress NAT
+`net.ipv6.conf.all.forwarding` on transit nodes. Where forwarding is required,
+Velvet reads these switches before enabling them. A read-only sysctl mount works
+when both values are already 1. Grant the process permission to configure the
+network and access its state files. The Linux network backend checks operations
+directly, so deployments can grant network capabilities separately from UID 0.
+Local services and egress NAT
 have separate input and postrouting rules.
 
 To verify transit, initiate traffic **between two other nodes** across the
@@ -464,7 +473,7 @@ Link or revoking its adjacency lets another committed Link take over; control
 session loss alone preserves the choice.
 
 Fabric uses the import, announcement and per-view filters introduced in
-Babel 0.8.1. CI and the VM wrappers build Babel 0.8.3 at the exact commit in
+Babel 0.8.1. CI and the VM wrappers build Babel 0.8.4 at the exact commit in
 [`tests/babel-revision`](tests/babel-revision). This build supports failover
 between exits advertising the same prefix, sequence recovery after a crash,
 and bounded file logging when Fabric launches Babel directly.

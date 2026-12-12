@@ -120,7 +120,7 @@ func (b *Backend) ConfigureDynamic(ctx context.Context, desired reconcile.LinkPl
 		}
 		return nil
 	}
-	return b.applyBootstrapLink(client, desired)
+	return b.applyBootstrapLink(ctx, client, desired)
 }
 
 func (b *Backend) RemoveDynamic(ctx context.Context, desired reconcile.LinkPlan) error {

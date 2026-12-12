@@ -32,7 +32,7 @@ func TestWireGuardPortsExcludeVFP(t *testing.T) {
 			t.Run(mode+"/"+strconv.Itoa(vfp), func(t *testing.T) {
 				s := validSpec(t)
 				s.Fabric.VFPPort = &vfp
-				s.DynamicLinks = &DynamicLinksSpec{Mode: DynamicLinksOff}
+				s.DynamicLinks = &DynamicLinksSpec{Mode: DynamicLinksActive, AllowCandidatePrefixes: []string{"192.0.2.0/24"}}
 				switch mode {
 				case "dynamic-fixed":
 					s.DynamicLinks.ListenPorts = &ListenPorts{Port: vfp}
@@ -68,5 +68,23 @@ func TestStaticAndDynamicPortsAreIndependent(t *testing.T) {
 	s.Peers[0].ListenPorts = &ListenPorts{Port: 51000}
 	if s.PeerPorts(s.Peers[0]).Port != 51000 || s.DynamicPorts().Range.First != 40000 {
 		t.Fatal("independent port choice lost")
+	}
+}
+
+func TestDisabledDynamicPortsAreDormant(t *testing.T) {
+	s := validSpec(t)
+	s.DynamicLinks = &DynamicLinksSpec{Mode: DynamicLinksOff, ListenPorts: &ListenPorts{Range: PortRange{DefaultVFPPort, DefaultVFPPort}}}
+	if err := s.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	s.DynamicLinks.Mode = DynamicLinksPassive
+	s.DynamicLinks.AllowCandidatePrefixes = []string{"192.0.2.0/24"}
+	if err := s.Validate(); err == nil || !strings.Contains(err.Error(), "fabric.vfp_port") {
+		t.Fatalf("passive mode accepted conflict: %v", err)
+	}
+	s.DynamicLinks.Mode = DynamicLinksOff
+	s.DynamicLinks.ListenPorts.Range = PortRange{2, 1}
+	if err := s.Validate(); err == nil {
+		t.Fatal("invalid port syntax accepted")
 	}
 }

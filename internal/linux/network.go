@@ -19,7 +19,18 @@ var forwardingPaths = [...]string{
 }
 
 func enableForwarding() error {
-	for _, path := range forwardingPaths {
+	return ensureForwarding(forwardingPaths[:])
+}
+
+func ensureForwarding(paths []string) error {
+	for _, path := range paths {
+		enabled, err := forwardingEnabled(path)
+		if err != nil {
+			return err
+		}
+		if enabled {
+			continue
+		}
 		if err := os.WriteFile(path, []byte("1\n"), 0o644); err != nil {
 			return fmt.Errorf("enable forwarding through %s: %w", path, err)
 		}
@@ -27,13 +38,21 @@ func enableForwarding() error {
 	return nil
 }
 
+func forwardingEnabled(path string) (bool, error) {
+	value, err := os.ReadFile(path)
+	if err != nil {
+		return false, fmt.Errorf("read forwarding state %s: %w", path, err)
+	}
+	return strings.TrimSpace(string(value)) == "1", nil
+}
+
 func verifyForwarding() error {
 	for _, path := range forwardingPaths {
-		value, err := os.ReadFile(path)
+		enabled, err := forwardingEnabled(path)
 		if err != nil {
-			return fmt.Errorf("read forwarding state %s: %w", path, err)
+			return err
 		}
-		if strings.TrimSpace(string(value)) != "1" {
+		if !enabled {
 			return fmt.Errorf("forwarding state %s is not enabled", path)
 		}
 	}

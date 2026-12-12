@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.8.3
+
+- Support optional, fixed IPv4 node loopbacks alongside IPv6 loopbacks. Existing
+  IPv6-only nodes need no changes. Remove IPv4 loopback fields before downgrading.
+- Try the next configured bootstrap endpoint when a name cannot be resolved.
+  A fresh authenticated roaming endpoint still takes precedence.
+- Allow preconfigured forwarding on read-only sysctl mounts. The Linux network
+  backend now relies on the permissions of the requested operations.
+- Keep dormant Dynamic Link port settings while links are off. Port conflicts
+  with VFP are checked when dynamic links are enabled.
+- Test against Babel 0.8.4. The VFP wire format is unchanged.
+
 ## 0.8.2
 
 - Set `noprefixroute` on numbered WireGuard Link addresses and the node

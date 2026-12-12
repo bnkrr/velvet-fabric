@@ -3,8 +3,12 @@
 package linux
 
 import (
+	"context"
 	"net"
 	"net/netip"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -47,7 +51,7 @@ func TestEndpointRotationAndFreshHandshake(t *testing.T) {
 	key := wgtypes.Key{1}
 	plan := reconcile.LinkPlan{InterfaceName: "vl-a-b", PeerPublicKey: key, Endpoints: []string{"192.0.2.1:5000", "192.0.2.2:5000"}}
 	device := &wgtypes.Device{}
-	if got, change := backend.endpointChoice(plan, device); got != 0 || !change {
+	if got, change := backend.endpointChoice(t.Context(), plan, device); got != 0 || !change {
 		t.Fatalf("initial endpoint = %d, change=%v", got, change)
 	}
 	expire := func() {
@@ -56,12 +60,12 @@ func TestEndpointRotationAndFreshHandshake(t *testing.T) {
 		backend.attempts[plan.InterfaceName] = attempt
 	}
 	expire()
-	if got, change := backend.endpointChoice(plan, device); got != 1 || !change {
+	if got, change := backend.endpointChoice(t.Context(), plan, device); got != 1 || !change {
 		t.Fatalf("expired endpoint = %d, change=%v", got, change)
 	}
 	expire()
 	device.Peers = []wgtypes.Peer{{PublicKey: key, Endpoint: &net.UDPAddr{IP: net.ParseIP("192.0.2.2"), Port: 5000}, LastHandshakeTime: time.Now()}}
-	if got, change := backend.endpointChoice(plan, device); got != 1 || change {
+	if got, change := backend.endpointChoice(t.Context(), plan, device); got != 1 || change {
 		t.Fatalf("fresh handshake rotated endpoint: index=%d change=%v", got, change)
 	}
 }
@@ -81,16 +85,16 @@ func TestSingleEndpointRecoversAfterRoaming(t *testing.T) {
 				t.Fatal(err)
 			}
 			device := &wgtypes.Device{Peers: []wgtypes.Peer{{PublicKey: key, Endpoint: endpoint, LastHandshakeTime: time.Now()}}}
-			if _, change := backend.endpointChoice(plan, device); change {
+			if _, change := backend.endpointChoice(t.Context(), plan, device); change {
 				t.Fatal("fresh authenticated roaming must survive adoption")
 			}
 			stale := time.Now().Add(-4 * time.Minute)
 			device.Peers[0].LastHandshakeTime = stale
 			backend.attempts[plan.InterfaceName] = endpointAttempt{since: stale, lastHandshake: stale}
-			if index, change := backend.endpointChoice(plan, device); index != 0 || !change {
+			if index, change := backend.endpointChoice(t.Context(), plan, device); index != 0 || !change {
 				t.Fatalf("stale roaming did not retry the sole configured endpoint: index=%d change=%v", index, change)
 			}
-			if _, change := backend.endpointChoice(plan, device); change {
+			if _, change := backend.endpointChoice(t.Context(), plan, device); change {
 				t.Fatal("repeated observation bypassed the candidate retry interval")
 			}
 		})
@@ -384,5 +388,58 @@ func TestInstalledRouteRequiresKernelMetricAndForwardingShape(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestBootstrapEndpointSkipsUnresolvableCandidates(t *testing.T) {
+	b := New()
+	plan := reconcile.LinkPlan{InterfaceName: "vl-a-b", Endpoints: []string{"bad..name:5000", "192.0.2.2:5001", "[2001:db8::1]:5002"}}
+	dev := &wgtypes.Device{}
+	ep, err := b.bootstrapEndpoint(t.Context(), plan, dev)
+	if err != nil || ep.String() != plan.Endpoints[1] {
+		t.Fatalf("fallback %v %v", ep, err)
+	}
+	attempt := b.attempts[plan.InterfaceName]
+	if attempt.index != 1 {
+		t.Fatal("fallback index not saved")
+	}
+	attempt.since = time.Now().Add(-time.Minute)
+	b.attempts[plan.InterfaceName] = attempt
+	ep, err = b.bootstrapEndpoint(t.Context(), plan, dev)
+	if err != nil || ep.String() != plan.Endpoints[2] {
+		t.Fatalf("rotation %v %v", ep, err)
+	}
+	plan.Endpoints = []string{"bad..one:5001", "bad..two:5002"}
+	if _, err = b.bootstrapEndpoint(t.Context(), plan, dev); err == nil || !strings.Contains(err.Error(), "bad..one") || !strings.Contains(err.Error(), "bad..two") {
+		t.Fatalf("missing failures: %v", err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err = resolveBootstrap(ctx, "192.0.2.2:5001", 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = b.bootstrapEndpoint(ctx, plan, dev); err != context.Canceled {
+		t.Fatalf("cancellation: %v", err)
+	}
+}
+
+func TestForwardingWritesOnlyWhenNeeded(t *testing.T) {
+	dir := t.TempDir()
+	on, off := filepath.Join(dir, "on"), filepath.Join(dir, "off")
+	for path, value := range map[string]string{on: " 1\n", off: "0\n"} {
+		if err := os.WriteFile(path, []byte(value), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := ensureForwarding([]string{on, off}); err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]string{on: " 1\n", off: "1\n"} {
+		if got, err := os.ReadFile(path); err != nil || string(got) != want {
+			t.Fatalf("forwarding state %q: %v", got, err)
+		}
+	}
+	if err := ensureForwarding([]string{filepath.Join(dir, "missing")}); err == nil {
+		t.Fatal("missing sysctl accepted")
 	}
 }

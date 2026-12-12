@@ -361,9 +361,11 @@ func (s *NodeSpec) Validate() error {
 		if err := s.DynamicLinks.ListenPorts.Validate(); err != nil {
 			problems = append(problems, "dynamic_links: "+err.Error())
 		}
-	}
-	if err := s.DynamicPorts().validateVFPPort(s.Fabric.EffectiveVFPPort()); err != nil {
-		problems = append(problems, "dynamic_links: "+err.Error())
+		if s.DynamicLinks.Mode != DynamicLinksOff {
+			if err := s.DynamicPorts().validateVFPPort(s.Fabric.EffectiveVFPPort()); err != nil {
+				problems = append(problems, "dynamic_links: "+err.Error())
+			}
+		}
 	}
 	if s.DynamicLinks != nil && s.DynamicLinks.Durable != nil {
 		if err := s.DynamicLinks.Durable.Validate(); err != nil {
