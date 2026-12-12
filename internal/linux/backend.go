@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"net/netip"
 	"os"
 	"sync"
 
@@ -154,7 +153,7 @@ func reconcileNodeLoopback(desired *reconcile.DesiredState) error {
 	if err != nil {
 		return err
 	}
-	if err := reconcileGlobalAddresses(device, []netip.Prefix{netip.PrefixFrom(desired.LoopbackV6, 128)}); err != nil {
+	if err := reconcileGlobalAddresses(device, desired.LoopbackPrefixes()); err != nil {
 		return fmt.Errorf("reconcile node loopback addresses: %w", err)
 	}
 	if err := netlink.LinkSetUp(device); err != nil {
@@ -175,9 +174,10 @@ func verifyNodeLoopback(desired *reconcile.DesiredState) error {
 	if err != nil {
 		return err
 	}
-	loopback := netip.PrefixFrom(desired.LoopbackV6, 128)
-	if !addressPresent(addresses, loopback) {
-		return fmt.Errorf("node loopback %s is missing", loopback)
+	for _, loopback := range desired.LoopbackPrefixes() {
+		if !addressPresent(addresses, loopback) {
+			return fmt.Errorf("node loopback %s is missing", loopback)
+		}
 	}
 	return nil
 }

@@ -21,7 +21,7 @@ The current release provides:
 - static WireGuard Links whose peer public keys and endpoint candidates are
   configured on both endpoints;
 - link-local discovery and version-1 VFP sessions between adjacent nodes;
-- deterministic node loopbacks and optional negotiated IPv4/IPv6 Link
+- deterministic IPv6 and optional fixed IPv4 node loopbacks, negotiated IPv4/IPv6 Link
   addresses;
 - idempotent reconciliation of Velvet-owned interfaces, routes, and policy
   rules;
@@ -199,6 +199,22 @@ discovers the actual remote address using link-local UDP multicast, and runs
 VFP over TCP port 58420. The lower discovered IPv6 address initiates TCP;
 neither endpoint configures or predicts the remote control address.
 
+For a stable internal IPv4 address, set the same `fabric.loopback_prefix_v4`
+(e.g. `10.241.0.0/24`) on every node. Set `node.loopback_address_v4`
+(e.g. `10.241.0.1`, without a mask) only on nodes that need an address.
+Velvet adds that address to `vv-loop` and originates its `/32` through Babel.
+With static routing, use `fabric.static_routes` for remote destinations.
+Nodes without an address can still route the pool. No IPv4 address is derived
+from the UUID, and neither IPv4 Link addresses nor a change to VFP are needed.
+Use unique unicast hosts outside the Link and Domain source pools. For prefixes
+shorter than `/31`, the network and broadcast addresses are unavailable.
+
+For a locally initiated connection that needs the node's IPv4 address as
+its source, bind that address in the application (for example,
+`ping -I 10.241.0.1 10.241.0.2`). Static Fabric routes to this pool prefer
+the local loopback. On Babel-learned paths Linux may pick an underlay
+address when the application leaves the source unspecified.
+
 UDP ports have three modes: `listen_ports: 0` lets the system choose
 (the default), `listen_ports: 42000` fixes one port, and
 `listen_ports: [40000, 49999]` selects an inclusive range, not two discrete
@@ -237,7 +253,7 @@ The lower Node UUID receives the first host and the higher UUID the second. An
 explicit `/30` or `/126` requires the corresponding Fabric Link pool, must be
 inside it, and replaces only that address family's derived prefix.
 
-Velvet also derives the local interface name, node loopback, and
+Velvet also derives the local interface name, IPv6 node loopback, and
 the actual WireGuard per-Link PSK. Explicit optional values replace only their
 matching defaults. `fabric.vfp_port` and `node.loopback_address_v6` are optional
 overrides. Endpoint candidates are tried in order; a candidate without a fresh

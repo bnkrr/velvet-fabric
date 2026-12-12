@@ -45,6 +45,7 @@ class Network:
         "p2": ["10.100.2.0/24", "fd10:100:2::/64"],
     }
     tables = {"p1": 20001, "p2": 20002}
+    loopbacks = {"a": "10.250.0.1", "d": "10.250.0.4"}
 
     def __init__(self, args):
         self.args = args
@@ -162,11 +163,13 @@ class Network:
             peers = [b if a == node else a for a, b in self.edges if node in (a, b)]
             spec = {
                 "api_version": "velvet.io/v1alpha2", "kind": "NodeSpec",
-                "fabric": {"psk": psk, "loopback_prefix_v6": "fd78:5151::/48"},
+                "fabric": {"psk": psk, "loopback_prefix_v6": "fd78:5151::/48", "loopback_prefix_v4": "10.250.0.0/24"},
                 "node": {"uid": {"name": node, "uuid": self.uuids[node]}, "private_key": private[node], "loopback_address_v6": f"fd78:5151::{index}"},
                 "peers": [{"name": p, "public_key": public[p], "endpoints": [f"192.0.2.{self.nodes.index(p)+1}:{ports[p,node]}"], "listen_ports": ports[node,p], "interface_name": f"vl-{node}-{p}"} for p in peers],
                 "domains": {},
             }
+            if node in self.loopbacks:
+                spec["node"]["loopback_address_v4"] = self.loopbacks[node]
             if self.args.mode == "babel":
                 spec["babel"] = {"enabled": True, "executable": str(self.args.babel)}
             else:
@@ -174,6 +177,8 @@ class Network:
                     if remote != node:
                         peer = self.path(node, remote, set(self.nodes))
                         spec["fabric"].setdefault("static_routes", {}).setdefault(peer, []).append(f"fd78:5151::{self.nodes.index(remote)+1}/128")
+                        if remote in self.loopbacks:
+                            spec["fabric"]["static_routes"][peer].append(self.loopbacks[remote] + "/32")
             for plan, members in self.members.items():
                 if node not in members:
                     continue
@@ -214,6 +219,18 @@ class Network:
             for family in (4, 6):
                 wait_for(lambda: self.probe(client, family), f"client {client}/IPv{family}: no bidirectional delivery")
         protocol = 203 if self.args.mode == "babel" else 201
+        for node in self.nodes:
+            result = self.ip(node, "-j", "-4", "addr", "show", "dev", "vv-loop")
+            got = [(addr["local"], addr["prefixlen"]) for dev in json.loads(result.stdout) for addr in dev["addr_info"]]
+            assert got == ([(self.loopbacks[node], 32)] if node in self.loopbacks else []), (node, got)
+        target = self.loopbacks["d"]
+        for table in (20000, 20001, 20002):
+            wait_for(lambda: any(r.get("dst") == target for r in self.routes("a", 4, table, protocol)),
+                     f"missing remote IPv4 Loopback in table {table}")
+        for client in "123":
+            self.inside(client, "ping", "-4", "-c", "2", "-W", "2", target)
+        self.inside("a", "ping", "-4", "-I", self.loopbacks["a"], "-c", "2", "-W", "2", target)
+        print(f"{self.args.mode}: explicit /32, unnumbered relays and client-to-node replies PASS", flush=True)
         for family in (4, 6):
             zero = "default"
             for table, peer in ((20001, "b"), (20002, "c")):
@@ -230,6 +247,15 @@ class Network:
                 assert not any(r.get("dst") in foreign for r in self.routes("d", family, self.tables[plan]))
         print(f"{self.args.mode}: dual-stack native/NAT clients and restricted forward/return paths PASS", flush=True)
         if self.args.mode == "babel":
+            unnumbered = copy.deepcopy(self.configs["d"])
+            del unnumbered["node"]["loopback_address_v4"]
+            self.write("d", unnumbered)
+            self.inside("d", self.args.velvetctl, "reload", "--config", self.root / "d.json")
+            wait_for(lambda: target not in self.ip("d", "-4", "addr", "show", "dev", "vv-loop").stdout
+                     and all(not any(r.get("dst") == target for r in self.routes("a", 4, table, 203))
+                             for table in (20000, 20001, 20002)), "IPv4 Loopback survived withdrawal")
+            wait_for(lambda: self.probe("2", 6) and self.probe("2", 4), "address withdrawal broke forwarding")
+            print("babel: IPv4 Loopback withdrawal preserved dual-stack forwarding PASS", flush=True)
             removed = copy.deepcopy(self.configs["b"])
             del removed["domains"]["p1"]
             self.write("b", removed)

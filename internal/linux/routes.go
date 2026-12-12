@@ -121,6 +121,9 @@ func desiredNetlinkRoutes(desired *reconcile.DesiredState) ([]managedRoute, erro
 			if item.TableID == desired.FabricTableID && item.Prefix.Addr().Is6() && desired.LoopbackPoolV6.Contains(item.Prefix.Addr()) {
 				route.Src = net.IP(desired.LoopbackV6.AsSlice())
 			}
+			if item.TableID == desired.FabricTableID && desired.LoopbackV4.IsValid() && desired.LoopbackPoolV4.Contains(item.Prefix.Addr()) {
+				route.Src = net.IP(desired.LoopbackV4.AsSlice())
+			}
 		case reconcile.RouteThrow:
 			route.Type = unix.RTN_THROW
 		case reconcile.RouteUnreachable:

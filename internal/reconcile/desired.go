@@ -42,7 +42,9 @@ type DesiredState struct {
 	FabricPSK          []byte
 	LinkPoolV4         netip.Prefix
 	LinkPoolV6         netip.Prefix
+	LoopbackPoolV4     netip.Prefix
 	LoopbackPoolV6     netip.Prefix
+	LoopbackV4         netip.Addr
 	LoopbackV6         netip.Addr
 	VFPPort            int
 	FabricTableID      int
@@ -128,6 +130,16 @@ type BabelView struct {
 
 const DefaultStateDir = "/var/lib/velvet"
 
+// LoopbackPrefixes are installed on vv-loop and originated together. VFP
+// discovery and signalling always use the IPv6 address.
+func (s *DesiredState) LoopbackPrefixes() []netip.Prefix {
+	prefixes := []netip.Prefix{netip.PrefixFrom(s.LoopbackV6, 128)}
+	if s.LoopbackV4.IsValid() {
+		prefixes = append(prefixes, netip.PrefixFrom(s.LoopbackV4, 32))
+	}
+	return prefixes
+}
+
 func BuildDesiredState(nodeSpec *spec.NodeSpec) (*DesiredState, error) {
 	return BuildDesiredStateIn(nodeSpec, DefaultStateDir)
 }
@@ -141,7 +153,7 @@ func BuildDesiredStateIn(nodeSpec *spec.NodeSpec, stateDir string) (*DesiredStat
 	if err != nil {
 		return nil, err
 	}
-	link4, link6, loop6, err := spec.ParseFabricPrefixes(nodeSpec.Fabric)
+	link4, link6, loop4, loop6, err := spec.ParseFabricPrefixes(nodeSpec.Fabric)
 	if err != nil {
 		return nil, err
 	}
@@ -158,12 +170,15 @@ func BuildDesiredStateIn(nodeSpec *spec.NodeSpec, stateDir string) (*DesiredStat
 		Ports:   nodeSpec.DynamicPorts(),
 		Durable: spec.EffectiveDurable(nodeSpec.DynamicLinks),
 		UID:     nodeSpec.Node.UID, UUID: uid, FabricPSK: fabricPSK,
-		LinkPoolV4: link4, LinkPoolV6: link6, LoopbackPoolV6: loop6,
+		LinkPoolV4: link4, LinkPoolV6: link6, LoopbackPoolV4: loop4, LoopbackPoolV6: loop6,
 		LoopbackV6: localLoop6, VFPPort: nodeSpec.Fabric.EffectiveVFPPort(),
 		FabricTableID:      nodeSpec.Fabric.EffectiveRoutingTableID(),
 		LoopbackOwnerAlias: "velvet:loopback:" + uid.String(),
 		Forwarding:         len(nodeSpec.Fabric.StaticRoutes) > 0 || len(nodeSpec.Domains) > 0 || nodeSpec.Babel.IsEnabled(),
 		PrivateKey:         privateKey,
+	}
+	if nodeSpec.Node.LoopbackAddressV4 != "" {
+		desired.LoopbackV4 = netip.MustParseAddr(nodeSpec.Node.LoopbackAddressV4)
 	}
 	if nodeSpec.DynamicLinks != nil {
 		dynamic := &DynamicLinksPlan{Mode: nodeSpec.DynamicLinks.Mode, RecoveryTimeout: 30 * time.Minute}
@@ -337,7 +352,9 @@ func compileBabel(desired *DesiredState, nodeSpec *spec.NodeSpec, stateDir strin
 		ImportPrefixes: ordinary,
 		Views:          []BabelView{{TableID: desired.FabricTableID, ReturnPrefixes: ordinary}},
 	}
-	plan.Origins = append(plan.Origins, BabelOrigin{Destination: netip.PrefixFrom(desired.LoopbackV6, 128)})
+	for _, prefix := range desired.LoopbackPrefixes() {
+		plan.Origins = append(plan.Origins, BabelOrigin{Destination: prefix})
+	}
 	for _, name := range names {
 		domain := nodeSpec.Domains[name]
 		allowed := append([]netip.Prefix(nil), nodeSpec.Fabric.InfrastructurePrefixes()...)

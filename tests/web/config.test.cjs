@@ -167,6 +167,8 @@ test('generated configs accepted by velvetctl resolve', {skip:!process.env.VELVE
   const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'velvet-web-resolve-'));
   try {
     const complete=plain((await fixture)[0]);
+    complete.fabric.loopback_prefix_v4='10.241.0.0/24';
+    complete.node.loopback_address_v4='10.241.0.1';
     Object.assign(complete.fabric,{link_prefix_v4:'10.240.0.0/16',link_prefix_v6:'fd77::/48',vfp_port:58421});
 
     Object.assign(complete.peers[0],{listen_ports:0,persistent_keepalive_seconds:0,link_addresses:['10.240.0.0/30','fd77::/126']});
@@ -181,7 +183,26 @@ test('generated configs accepted by velvetctl resolve', {skip:!process.env.VELVE
       fs.writeFileSync(file,JSON.stringify(s),{mode:0o600});
       const output=JSON.parse(execFileSync(process.env.VELVET_CONFIG_CTL,['resolve','--config',file],{encoding:'utf8'}));
       assert.equal(output.loopback_v6,s.node.loopback_address_v6);
+      assert.equal(output.loopback_v4,s.node.loopback_address_v4);
       assert.equal(output.links.length,s.peers.length);
     }
   } finally {fs.rmSync(tmp,{recursive:true,force:true});}
+});
+
+test('IPv4 loopbacks are explicit, unique and scoped to the shared pool', async () => {
+  const specs = plain(await fixture);
+  const a = specs[0].node;
+  a.loopback_address_v4 = '10.240.240.1';
+  const invalid = async path => (await errors(specs)).some(e => e.path === path);
+  assert.ok(await invalid('node.loopback_address_v4'));
+  for (const s of specs) s.fabric.loopback_prefix_v4 = '10.240.240.0/24';
+  assert.deepEqual(await errors(specs), []);
+  specs[1].node.loopback_address_v4 = a.loopback_address_v4;
+  assert.ok(await invalid('node.loopback_address_v4'));
+  for (const ip of ['10.240.240.0','10.240.240.255','10.240.241.1']) {
+    specs[1].node.loopback_address_v4 = ip;
+    assert.ok(await invalid('node.loopback_address_v4'));
+  }
+  specs[0].fabric.link_prefix_v4 = '10.240.240.0/30';
+  assert.ok(await invalid('fabric.loopback_prefix_v4'));
 });

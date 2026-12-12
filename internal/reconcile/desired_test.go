@@ -2,6 +2,7 @@ package reconcile
 
 import (
 	"net/netip"
+	"slices"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -63,6 +64,39 @@ func TestBuildDesiredStateContainsLinkAndRoutingState(t *testing.T) {
 		{TableID: 20000, Priority: 20000, Destination: netip.MustParsePrefix("10.100.1.0/24")},
 		{TableID: 20001, Priority: 20001, Source: netip.MustParsePrefix("10.100.1.0/24")},
 	})
+}
+
+func TestIPv4LoopbackOriginIsExplicitAndPoolIsShared(t *testing.T) {
+	value := nodeFixture()
+	enabled := true
+	value.Babel = &spec.BabelSpec{Enabled: &enabled}
+	value.Domains = map[string]spec.DomainSpec{"p": {SourceTableID: 30001, SourcePrefixes: []string{"10.0.0.0/24"}}}
+	pool := netip.MustParsePrefix("10.80.0.0/24")
+	value.Fabric.LoopbackPrefixV4 = pool.String()
+	for _, ip := range []string{"", "10.80.0.1"} {
+		value.Node.LoopbackAddressV4 = ip
+		d, err := BuildDesiredState(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []netip.Prefix{netip.PrefixFrom(d.LoopbackV6, 128)}
+		if ip != "" {
+			want = append(want, netip.MustParsePrefix(ip+"/32"))
+		}
+		if !slices.Equal(want, d.LoopbackPrefixes()) || len(d.Babel.Origins) != len(want) {
+			t.Fatalf("unexpected loopbacks or origins: %v %v", d.LoopbackPrefixes(), d.Babel.Origins)
+		}
+		for i, p := range want {
+			if d.Babel.Origins[i].Destination != p || d.Babel.Origins[i].Source.IsValid() {
+				t.Errorf("unexpected origin %v", d.Babel.Origins[i])
+			}
+		}
+		for _, view := range d.Babel.Views {
+			if !slices.Contains(view.ReturnPrefixes, pool) {
+				t.Errorf("missing pool in view %v", view)
+			}
+		}
+	}
 }
 
 func TestBuildDesiredStateCompilesManagedBabel(t *testing.T) {

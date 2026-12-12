@@ -48,6 +48,7 @@ type FabricSpec struct {
 	PSK              string `json:"psk"`
 	LinkPrefixV4     string `json:"link_prefix_v4,omitempty"`
 	LinkPrefixV6     string `json:"link_prefix_v6,omitempty"`
+	LoopbackPrefixV4 string `json:"loopback_prefix_v4,omitempty"`
 	LoopbackPrefixV6 string `json:"loopback_prefix_v6"`
 	VFPPort          *int   `json:"vfp_port,omitempty"`
 	RoutingTableID   *int   `json:"routing_table_id,omitempty"`
@@ -76,6 +77,7 @@ const (
 type Node struct {
 	UID               NodeUID `json:"uid"`
 	PrivateKey        string  `json:"private_key"`
+	LoopbackAddressV4 string  `json:"loopback_address_v4,omitempty"`
 	LoopbackAddressV6 string  `json:"loopback_address_v6,omitempty"`
 }
 
@@ -130,7 +132,7 @@ func (d DomainSpec) IsAccessPrefix(prefix netip.Prefix) bool {
 
 func (f FabricSpec) InfrastructurePrefixes() []netip.Prefix {
 	var prefixes []netip.Prefix
-	for _, raw := range []string{f.LoopbackPrefixV6, f.LinkPrefixV4, f.LinkPrefixV6} {
+	for _, raw := range []string{f.LoopbackPrefixV6, f.LoopbackPrefixV4, f.LinkPrefixV4, f.LinkPrefixV6} {
 		if prefix, err := netip.ParsePrefix(raw); err == nil {
 			prefixes = append(prefixes, prefix)
 		}
@@ -270,6 +272,7 @@ func (s *NodeSpec) Validate() error {
 	}
 	linkV4, linkV4Err := parseOptionalPool(s.Fabric.LinkPrefixV4, true, 30)
 	linkV6, linkV6Err := parseOptionalPool(s.Fabric.LinkPrefixV6, false, 126)
+	loopV4, loopV4Err := parseLoopbackPoolV4(s.Fabric.LoopbackPrefixV4)
 	loopV6, loopV6Err := parsePool(s.Fabric.LoopbackPrefixV6, false, 128)
 	appendPrefixProblem := func(name string, err error) {
 		if err != nil {
@@ -278,7 +281,11 @@ func (s *NodeSpec) Validate() error {
 	}
 	appendPrefixProblem("link_prefix_v4", linkV4Err)
 	appendPrefixProblem("link_prefix_v6", linkV6Err)
+	appendPrefixProblem("loopback_prefix_v4", loopV4Err)
 	appendPrefixProblem("loopback_prefix_v6", loopV6Err)
+	if loopV4.Overlaps(linkV4) {
+		problems = append(problems, "fabric.loopback_prefix_v4 overlaps fabric.link_prefix_v4")
+	}
 	if s.Fabric.VFPPort != nil && (*s.Fabric.VFPPort < 1 || *s.Fabric.VFPPort > 65535) {
 		problems = append(problems, "fabric.vfp_port must be between 1 and 65535")
 	}
@@ -328,20 +335,28 @@ func (s *NodeSpec) Validate() error {
 	if privateKeyErr != nil {
 		problems = append(problems, "node.private_key must be an inline base64 WireGuard key")
 	}
-	validateLoopback := func(name, raw string, pool netip.Prefix, poolErr error) {
+	validateLoopback := func(name, raw string, pool netip.Prefix, poolErr error, ipv4 bool) {
 		if raw == "" {
 			return
 		}
 		addr, err := netip.ParseAddr(raw)
-		if err != nil || !addr.Is6() || !validUnicast(addr) {
+		if err != nil || addr.Is4() != ipv4 || !validUnicast(addr) {
 			problems = append(problems, "node."+name+" must be a valid unicast address")
 			return
 		}
-		if poolErr == nil && !pool.Contains(addr) {
+		if poolErr != nil {
+			return
+		}
+		if !pool.IsValid() {
+			problems = append(problems, "node.loopback_address_v4 requires fabric.loopback_prefix_v4")
+		} else if !pool.Contains(addr) {
 			problems = append(problems, "node."+name+" is outside its Fabric loopback prefix")
+		} else if ipv4 && pool.Bits() < 31 && (addr == pool.Addr() || !pool.Contains(addr.Next())) {
+			problems = append(problems, "node.loopback_address_v4 must not be the network or broadcast address")
 		}
 	}
-	validateLoopback("loopback_address_v6", s.Node.LoopbackAddressV6, loopV6, loopV6Err)
+	validateLoopback("loopback_address_v4", s.Node.LoopbackAddressV4, loopV4, loopV4Err, true)
+	validateLoopback("loopback_address_v6", s.Node.LoopbackAddressV6, loopV6, loopV6Err, false)
 	if s.DynamicLinks != nil {
 		if err := s.DynamicLinks.ListenPorts.Validate(); err != nil {
 			problems = append(problems, "dynamic_links: "+err.Error())
@@ -457,11 +472,14 @@ func (s *BabelSpec) IsEnabled() bool {
 func ParseKey(value string) (wgtypes.Key, error) { return wgtypes.ParseKey(strings.TrimSpace(value)) }
 func ParsePSK(value string) ([]byte, error)      { return parseInlineKey(value) }
 
-func ParseFabricPrefixes(f FabricSpec) (link4, link6, loop6 netip.Prefix, err error) {
+func ParseFabricPrefixes(f FabricSpec) (link4, link6, loop4, loop6 netip.Prefix, err error) {
 	if link4, err = parseOptionalPool(f.LinkPrefixV4, true, 30); err != nil {
 		return
 	}
 	if link6, err = parseOptionalPool(f.LinkPrefixV6, false, 126); err != nil {
+		return
+	}
+	if loop4, err = parseLoopbackPoolV4(f.LoopbackPrefixV4); err != nil {
 		return
 	}
 	loop6, err = parsePool(f.LoopbackPrefixV6, false, 128)
@@ -813,6 +831,19 @@ func parsePool(raw string, ipv4 bool, targetBits int) (netip.Prefix, error) {
 		return netip.Prefix{}, fmt.Errorf("must be no longer than /%d", targetBits)
 	}
 	return prefix, nil
+}
+
+func parseLoopbackPoolV4(raw string) (netip.Prefix, error) {
+	pool, err := parseOptionalPool(raw, true, 32)
+	if err != nil || !pool.IsValid() {
+		return pool, err
+	}
+	for _, reserved := range []string{"0.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16", "224.0.0.0/3"} {
+		if pool.Overlaps(netip.MustParsePrefix(reserved)) {
+			return netip.Prefix{}, fmt.Errorf("overlaps reserved IPv4 range %s", reserved)
+		}
+	}
+	return pool, nil
 }
 
 func parseOptionalPool(raw string, ipv4 bool, targetBits int) (netip.Prefix, error) {

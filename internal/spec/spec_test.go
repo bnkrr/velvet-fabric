@@ -285,6 +285,45 @@ func TestValidationRejectsEachInvalidConstraint(t *testing.T) {
 	}
 }
 
+func TestOptionalIPv4Loopback(t *testing.T) {
+	for _, tc := range []struct{ pool, addr, problem string }{
+		{"", "", ""},
+		{"10.80.0.0/24", "", ""},
+		{"10.80.0.0/24", "10.80.0.1", ""},
+		{"10.80.0.0/31", "10.80.0.0", ""},
+		{"10.80.0.7/32", "10.80.0.7", ""},
+		{"", "10.80.0.1", "requires"},
+		{"10.80.0.1/24", "", "canonical"},
+		{"::/64", "", "wrong address family"},
+		{"0.0.0.0/0", "", "reserved"},
+		{"127.0.0.0/8", "", "reserved"},
+		{"169.254.0.0/16", "", "reserved"},
+		{"10.80.0.0/24", "10.80.0.0", "network or broadcast"},
+		{"10.80.0.0/24", "10.80.0.255", "network or broadcast"},
+		{"10.80.0.0/24", "10.81.0.1", "outside"},
+		{"10.80.0.0/24", "fd41::1", "unicast"},
+	} {
+		value := validSpec(t)
+		value.Fabric.LoopbackPrefixV4 = tc.pool
+		value.Node.LoopbackAddressV4 = tc.addr
+		err := value.Validate()
+		if (tc.problem == "") != (err == nil) || err != nil && !strings.Contains(err.Error(), tc.problem) {
+			t.Errorf("%+v: %v", tc, err)
+		}
+	}
+	value := validSpec(t)
+	value.Fabric.LoopbackPrefixV4 = "10.80.0.0/24"
+	value.Fabric.LinkPrefixV4 = "10.80.0.0/16"
+	if err := value.Validate(); err == nil || !strings.Contains(err.Error(), "overlaps fabric.link_prefix_v4") {
+		t.Fatalf("overlapping Link pool: %v", err)
+	}
+	value.Fabric.LinkPrefixV4 = ""
+	value.Domains = map[string]DomainSpec{"test": {SourceTableID: 30001, SourcePrefixes: []string{"10.80.0.0/16"}}}
+	if err := value.Validate(); err == nil || !strings.Contains(err.Error(), "overlaps infrastructure") {
+		t.Fatalf("overlapping Domain: %v", err)
+	}
+}
+
 func TestDynamicLinksModes(t *testing.T) {
 	for _, mode := range []string{DynamicLinksActive, DynamicLinksPassive, DynamicLinksOff} {
 		t.Run(mode, func(t *testing.T) {
