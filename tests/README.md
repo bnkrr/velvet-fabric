@@ -92,8 +92,10 @@ multi-hop Fabric path.
 ## Babel compatibility
 
 The managed integration, local build helper and privileged CI share the full
-Babel commit in `tests/babel-revision`. Local wrappers export that commit by
-default; `VELVET_BABEL_SOURCE=working-tree` explicitly tests paired development
+Babel commit in `tests/babel-revision`. The network namespace and systemd CI jobs
+run `scripts/build-local.py --babel-source pinned` to build the same static musl
+Babel used in local bundles. VM wrappers default to the native musl target
+and that same commit. `VELVET_BABEL_SOURCE=working-tree` explicitly tests paired development
 changes. Fabric 0.8.3 tests against Babel 0.8.4, including its independent
 protocol policies, export filters, FIB recovery configuration and status API.
 `manager_test.go` covers the structured `[[interfaces]]`/`match` configuration, static names and dynamic

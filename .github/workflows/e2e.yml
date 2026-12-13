@@ -44,17 +44,15 @@ jobs:
       - name: Install network tools
         run: |
           sudo apt-get update
-          sudo apt-get install --yes iproute2 iputils-ping wireguard-tools nftables
+          sudo apt-get install --yes iproute2 iputils-ping wireguard-tools nftables musl-tools
           sudo modprobe wireguard
-      - name: Build babel-rs
-        working-directory: babel-rs
-        run: cargo build --locked --release --package babel-rs
-      - name: Build Velvet binaries
+      - name: Build Fabric and static musl Babel
         working-directory: velvet-fabric
         run: |
+          rustup target add x86_64-unknown-linux-musl
+          python3 scripts/build-local.py --babel-source pinned
           mkdir -p .local/bin
-          CGO_ENABLED=0 go build -trimpath -o .local/bin/velvetd ./cmd/velvetd
-          CGO_ENABLED=0 go build -trimpath -o .local/bin/velvetctl ./cmd/velvetctl
+          cp .local/dist/latest/{velvetd,velvetctl,babel-rs} .local/bin/
       - name: Test independent materialization observer
         working-directory: velvet-fabric
         run: |
@@ -83,14 +81,14 @@ jobs:
         run: >-
           sudo sh tests/e2e/netns-dynamic.sh
           "$PWD/.local/bin/velvetd"
-          "$PWD/../babel-rs/target/release/babel-rs"
+          "$PWD/.local/bin/babel-rs"
           "$PWD/.local/bin/velvetctl"
       - name: Test restricted Domains with static routes
         working-directory: velvet-fabric
         run: >-
           sudo python3 tests/e2e/netns-domains.py
           "$PWD/.local/bin/velvetd"
-          "$PWD/../babel-rs/target/release/babel-rs"
+          "$PWD/.local/bin/babel-rs"
           "$PWD/.local/bin/velvetctl"
           --mode static
       - name: Test restricted Domains with Babel
@@ -98,21 +96,21 @@ jobs:
         run: >-
           sudo python3 tests/e2e/netns-domains.py
           "$PWD/.local/bin/velvetd"
-          "$PWD/../babel-rs/target/release/babel-rs"
+          "$PWD/.local/bin/babel-rs"
           "$PWD/.local/bin/velvetctl"
       - name: Test shipped three-node examples
         working-directory: velvet-fabric
         run: >-
           sudo python3 tests/e2e/netns-examples.py
           "$PWD/.local/bin/velvetd"
-          "$PWD/../babel-rs/target/release/babel-rs"
+          "$PWD/.local/bin/babel-rs"
           "$PWD/.local/bin/velvetctl"
       - name: Test cold rejoin with a retained ordinary Dynamic Link
         working-directory: velvet-fabric
         run: >-
           sudo env PYTHONDONTWRITEBYTECODE=1 python3 tests/directed/suite.py
           "$PWD/.local/bin/velvetd"
-          "$PWD/../babel-rs/target/release/babel-rs"
+          "$PWD/.local/bin/babel-rs"
           --case cold-rejoin --family both
           --artifacts "$PWD/.local/experiments/ci-cold-rejoin"
       - name: Test public UDP discovery over IPv4, IPv6, NAT44 and NAT66
@@ -120,7 +118,7 @@ jobs:
         run: >-
           sudo python3 tests/e2e/netns-udp-nat.py
           "$PWD/.local/bin/velvetd"
-          "$PWD/../babel-rs/target/release/babel-rs"
+          "$PWD/.local/bin/babel-rs"
 
   resilience:
     name: Systemd resilience (${{ matrix.scenario }})
@@ -155,17 +153,15 @@ jobs:
           test "$(cat /proc/1/comm)" = systemd
           sudo systemctl show --property=Version
           sudo apt-get update
-          sudo apt-get install --yes iproute2 iputils-ping wireguard-tools nftables
+          sudo apt-get install --yes iproute2 iputils-ping wireguard-tools nftables musl-tools
           sudo modprobe wireguard
-      - name: Build Babel
-        working-directory: babel-rs
-        run: cargo build --locked --release --package babel-rs
-      - name: Build and stage Fabric
+      - name: Build Fabric and static musl Babel
         working-directory: velvet-fabric
         run: |
+          rustup target add x86_64-unknown-linux-musl
+          python3 scripts/build-local.py --babel-source pinned
           mkdir -p .local/experiments/resilience/packaging/systemd
-          CGO_ENABLED=0 go build -trimpath -o .local/experiments/resilience/velvetd ./cmd/velvetd
-          cp ../babel-rs/target/release/babel-rs .local/experiments/resilience/
+          cp .local/dist/latest/{velvetd,babel-rs} .local/experiments/resilience/
           cp packaging/systemd/* .local/experiments/resilience/packaging/systemd/
       - name: Run systemd and forwarding regressions
         working-directory: velvet-fabric

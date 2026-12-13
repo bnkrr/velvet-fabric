@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build local Linux velvetd, velvetctl and babel-rs into one versioned bundle."""
+"""Build a native Linux bundle with CGO disabled and a static musl Babel."""
 from __future__ import annotations
 
 import argparse
@@ -107,12 +107,17 @@ def publish(bundle, output, label):
     return latest
 
 
+def linux_targets(machine):
+    arch = {'x86_64': 'amd64', 'aarch64': 'arm64'}.get(machine)
+    if not arch:
+        raise ValueError('supported native architectures: Linux amd64/arm64')
+    return arch, f'{machine}-unknown-linux-musl'
+
+
 def build(args):
     if platform.system() != 'Linux':
         raise ValueError('this helper builds native Linux binaries; run it on a Linux build host')
-    arch = {'x86_64': 'amd64', 'aarch64': 'arm64'}.get(platform.machine())
-    if not arch:
-        raise ValueError('supported native architectures: Linux amd64/arm64')
+    arch, target = linux_targets(platform.machine())
     babel_repo = args.babel_repo.expanduser().resolve()
     output = args.output.expanduser().resolve()
     go = executable(args.go, 'go', Path.home() / '.local/go/bin/go')
@@ -138,9 +143,6 @@ def build(args):
     if not rustc:
         raise ValueError('rustc not found alongside Cargo or in PATH')
     rust_info = run(rustc, '-vV', cwd=babel_repo, env=env)
-    target = next(line.removeprefix('host: ') for line in rust_info.splitlines() if line.startswith('host: '))
-    if not target.startswith(('x86_64-unknown-linux-', 'aarch64-unknown-linux-')):
-        raise ValueError(f'expected a native Linux Rust toolchain, got {target}')
     version = f"local-{fabric_info['commit'][:12]}" + ('-dirty' if fabric_info['dirty'] else '')
     with tempfile.TemporaryDirectory(prefix='.build-', dir=output) as temporary:
         work = Path(temporary)
@@ -155,7 +157,7 @@ def build(args):
             subprocess.run([go, 'build', '-mod=readonly', '-trimpath', '-buildvcs=false',
                             '-ldflags', f'-X main.releaseVersion={version}', '-o', str(bundle / binary),
                             f'./cmd/{binary}'], cwd=ROOT, env=env, check=True)
-        print('Building babel-rs...', flush=True)
+        print(f'Building babel-rs for {target}...', flush=True)
         messages = run(cargo, 'build', '--locked', '--release', '--package', 'babel-rs',
                        '--target', target, '--message-format=json-render-diagnostics', cwd=babel_source, env=env)
         shutil.copy2(cargo_artifact(messages), bundle / 'babel-rs')
@@ -189,7 +191,7 @@ def main(argv=None):
     parser.add_argument('--cargo', default=os.environ.get('VELVET_CARGO_BIN'), help='Cargo executable')
     try:
         build(parser.parse_args(argv))
-    except (ValueError, OSError, subprocess.CalledProcessError, StopIteration) as exc:
+    except (ValueError, OSError, subprocess.CalledProcessError) as exc:
         print(f'build-local: {exc}', file=sys.stderr)
         return 1
     return 0

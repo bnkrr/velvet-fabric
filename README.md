@@ -110,7 +110,9 @@ go build -o bin/velvetctl ./cmd/velvetctl
 
 To build all three binaries from local working trees, including uncommitted
 changes, run `python3 scripts/build-local.py`. It uses the adjacent `babel-rs/`
-checkout and writes a complete bundle under `.local/dist/latest/`. Use
+checkout and writes a complete bundle under `.local/dist/latest/`. Install
+the native Rust musl target first with `rustup target add "$(uname -m)-unknown-linux-musl"`.
+Both Go executables disable CGO and Babel links statically against musl. Use
 `--babel-source pinned` to build the Babel revision validated by Fabric E2E
 without changing that checkout. See the [local build helper](scripts/README.md)
 for toolchain options, checksums and installation.

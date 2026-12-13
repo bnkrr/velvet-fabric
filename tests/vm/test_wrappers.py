@@ -34,7 +34,7 @@ class WrapperTests(unittest.TestCase):
                         VELVET_BABEL_REPO=str(self.babel), GOARCH='arm64',
                         GOCACHE=str(self.base / 'go cache'), GOMODCACHE=str(self.base / 'go modules'),
                         CARGO_HOME=str(self.base / 'cargo home'), CARGO_TARGET_DIR=str(self.base / 'cargo target'),
-                        CARGO_BUILD_TARGET='aarch64-unknown-linux-gnu', RUSTUP_TOOLCHAIN='test-toolchain')
+                        CARGO_BUILD_TARGET='aarch64-unknown-linux-musl', RUSTUP_TOOLCHAIN='test-toolchain')
         program = '''#!/usr/bin/env python3
 import io, json, os, pathlib, subprocess, sys, tarfile
 tool, args = pathlib.Path(sys.argv[0]).name, sys.argv[1:]
@@ -108,9 +108,13 @@ else:
             shutil.copy2(self.bin / name, tools / name)
         env = {**self.env, 'VELVET_GO_BIN': str(tools / 'go'),
                'VELVET_CARGO_BIN': str(tools / 'cargo'), 'VELVET_SSH_CONFIG': str(self.base / "ssh config's")}
+        env.pop('CARGO_BUILD_TARGET')
+        env.pop('GOARCH')
         result = self.run_wrapper('e2e', 'static', env=env)
         self.assertEqual(result.returncode, 0, result.stderr)
         calls = [json.loads(line) for line in self.log.read_text().splitlines()]
+        cargo = next(call for call in calls if call['tool'] == 'cargo')
+        self.assertEqual(cargo['env']['CARGO_BUILD_TARGET'], os.uname().machine + '-unknown-linux-musl')
         for call in calls:
             if call['tool'] == 'ssh':
                 self.assertIn(self.env['VELVET_VM_HOST'], call['args'])

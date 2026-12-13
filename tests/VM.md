@@ -4,7 +4,9 @@ The E2E, directed and endless suites share a local-build/remote-run helper.
 Choose a disposable Linux test host with root SSH access, kernel WireGuard,
 Python 3.11+, iproute2, nftables, ping, sysctl and ss. Capture additionally
 needs tcpdump. The build machine needs Bash, Python 3, Git, tar, SSH, Go and
-Cargo. The commit in `tests/babel-revision` must exist in the local Babel checkout
+Cargo. Install the native Rust musl target on the build host with
+`rustup target add "$(uname -m)-unknown-linux-musl"`.
+The commit in `tests/babel-revision` must exist in the local Babel checkout
 for default builds. `all` includes systemd resilience and requires systemd as PID 1;
 use the explicitly narrower `netns` selection on hosts without systemd.
 
@@ -38,14 +40,15 @@ Help and the endless `--plan` mode need neither VM configuration nor a build.
 | `VELVET_SSH_CONFIG` | Optional `ssh -F` file; otherwise SSH uses its normal configuration |
 
 Go builds target Linux and honor `GOARCH`, `GOCACHE` and `GOMODCACHE`. Cargo
-honors the caller's `CARGO_HOME`, `RUSTUP_TOOLCHAIN`, `CARGO_BUILD_TARGET` and
-configuration. `CARGO_TARGET_DIR` is also honored; its default is the repository's
+defaults to the host architecture's Linux musl target. An explicit
+`CARGO_BUILD_TARGET` overrides it. Cargo also honors `CARGO_HOME`,
+`RUSTUP_TOOLCHAIN` and `CARGO_TARGET_DIR`. The default cache is the repository's
 ignored `.local/cache/babel-rs`. The actual executable path comes from Cargo's
 artifact report, including when a custom target or cache directory is used.
 The helpers do not install toolchains or cross-linkers. By default, use a Linux
 build machine and VM with matching architectures; for cross-compilation,
 configure both toolchains for the VM (for example `GOARCH=arm64` and
-`CARGO_BUILD_TARGET=aarch64-unknown-linux-gnu`) and supply the required linker.
+`CARGO_BUILD_TARGET=aarch64-unknown-linux-musl`) and supply the required linker.
 
 Only binaries and test runtime files are sent through SSH/tar. Every invocation
 uses a new asset directory, including E2E, so it cannot replace another run's

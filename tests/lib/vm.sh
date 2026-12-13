@@ -50,8 +50,8 @@ vm_build() {
     babel_manifest="${build_dir}/babel-source/Cargo.toml"
     printf 'Babel source: revision %s\n' "${babel_revision}"
   fi
-  # Respect Cargo's environment/config, including target, toolchain and caches.
-  # Its artifact output also handles cross targets and custom target directories.
+  # Follow the native release ABI unless a VM cross target was supplied.
+  CARGO_BUILD_TARGET="${CARGO_BUILD_TARGET:-$(uname -m)-unknown-linux-musl}" \
   CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-${repo_root}/.local/cache/babel-rs}" \
     "${cargo_bin}" build --locked --release --message-format=json \
     --manifest-path "${babel_manifest}" --package babel-rs > "${build_dir}/cargo.jsonl"

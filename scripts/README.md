@@ -3,13 +3,14 @@
 在 Linux 本地一次构建 `velvetd`、`velvetctl` 和 `babel-rs`：
 
 ```sh
+rustup target add "$(uname -m)-unknown-linux-musl"
 # 在 velvet/ 父目录运行，也可以在 velvet-fabric 内运行 scripts/build-local.py。
 python3 velvet-fabric/scripts/build-local.py
 ```
 
 默认读取 Fabric 和相邻 `babel-rs/` 的**当前工作区**，包含未提交改动。
 不会执行 git pull、fetch、checkout 或修改索引。需要 Python 3.10+、Git、Go 和 Rust
-工具链，以及 Cargo 依赖所需的本机链接器；首次构建可能下载 Go/Cargo 依赖。
+工具链和本机链接器。首次构建可能下载 Go/Cargo 依赖。
 Go 版本跟随 go.mod，Rust 版本须满足 Babel 的 Cargo.toml。
 
 结果位于 `velvet-fabric/.local/dist/latest/`：
@@ -39,8 +40,10 @@ sudo install -m 0755 velvet-fabric/.local/dist/latest/{velvetd,velvetctl,babel-r
 ```
 
 NodeSpec 的 `babel.executable` 设置成实际安装路径，例如 `/usr/local/bin/babel-rs`。
-也可以将二进制复制到目标 Linux 节点。当前 helper 仅构建本机架构 amd64/arm64；
-Babel 使用本机 Rust target/系统 ABI，不承诺跨发行版静态可移植性。
+也可以将二进制复制到同架构的 Linux 节点。Go 使用 `CGO_ENABLED=0`，
+Babel 在 amd64 上使用 `x86_64-unknown-linux-musl`，在 arm64 上使用
+`aarch64-unknown-linux-musl`。静态构建让 Debian 和 OpenWrt 可以共用程序。
+实际目标记录在 `BUILDINFO.json` 的 `rust_target` 中。
 
 ## 构建已验证的 Babel 配套版本
 
