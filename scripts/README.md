@@ -45,6 +45,26 @@ Babel 在 amd64 上使用 `x86_64-unknown-linux-musl`，在 arm64 上使用
 `aarch64-unknown-linux-musl`。静态构建让 Debian 和 OpenWrt 可以共用程序。
 实际目标记录在 `BUILDINFO.json` 的 `rust_target` 中。
 
+## 在 ARM64 Linux 上交叉编译 amd64
+
+在构建机上安装目标标准库和用户态模拟器。下面以 Debian 为例。
+
+```sh
+rustup target add x86_64-unknown-linux-musl
+sudo apt-get install --no-install-recommends qemu-user
+python3 scripts/build-local.py --arch amd64 --babel-source pinned
+(cd .local/dist/amd64/latest && sha256sum -c SHA256SUMS)
+```
+
+`--arch` 可选 `amd64` 或 `arm64`。显式选择目标时，默认目录为
+`.local/dist/<arch>/latest/`，保留原生测试使用的 `.local/dist/latest/`。
+`--output` 仍直接指定存放历史目录和 `latest` 的位置。
+
+跨架构时，Go 按目标设置 `GOARCH`，Rust 默认使用目标的 musl 标准库和
+`rust-lld`。配置过 Cargo 目标链接器时沿用该设置。脚本显式调用
+`qemu-x86_64` 或 `qemu-aarch64` 执行三个程序的版本、帮助和 Babel 配置检查，
+无需注册 binfmt。网络测试仍使用构建机的原生程序。
+
 ## 构建已验证的 Babel 配套版本
 
 Fabric E2E 使用明确的 Babel 提交，并不自动跟随 Babel 的 HEAD。

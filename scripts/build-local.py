@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build a native Linux bundle with CGO disabled and a static musl Babel."""
+"""Build a Linux bundle with CGO disabled and a static musl Babel."""
 from __future__ import annotations
 
 import argparse
@@ -107,19 +107,30 @@ def publish(bundle, output, label):
     return latest
 
 
-def linux_targets(machine):
-    arch = {'x86_64': 'amd64', 'aarch64': 'arm64'}.get(machine)
+MACHINES = {'amd64': 'x86_64', 'arm64': 'aarch64'}
+
+
+def linux_targets(machine, arch=None):
+    arch = arch or next((a for a, m in MACHINES.items() if m == machine), None)
     if not arch:
-        raise ValueError('supported native architectures: Linux amd64/arm64')
-    return arch, f'{machine}-unknown-linux-musl'
+        raise ValueError('unknown host architecture; specify --arch amd64 or arm64')
+    return arch, f'{MACHINES[arch]}-unknown-linux-musl'
 
 
 def build(args):
     if platform.system() != 'Linux':
-        raise ValueError('this helper builds native Linux binaries; run it on a Linux build host')
-    arch, target = linux_targets(platform.machine())
+        raise ValueError('run this helper on a Linux build host')
+    machine = platform.machine()
+    arch, target = linux_targets(machine, args.arch)
+    runner = []
+    if MACHINES[arch] != machine:
+        emulator = 'qemu-' + MACHINES[arch]
+        if not shutil.which(emulator):
+            raise ValueError(f'{emulator} required for cross-build checks; install qemu-user')
+        runner = [emulator]
     babel_repo = args.babel_repo.expanduser().resolve()
-    output = args.output.expanduser().resolve()
+    default_output = ROOT / '.local/dist'
+    output = (args.output or (default_output / (args.arch or ''))).expanduser().resolve()
     go = executable(args.go, 'go', Path.home() / '.local/go/bin/go')
     cargo = executable(args.cargo, 'cargo', Path.home() / '.cargo/bin/cargo')
     pin = pinned_revision(ROOT)
@@ -136,6 +147,9 @@ def build(args):
     env = dict(os.environ)
     env['PATH'] = os.pathsep.join([str(Path(go).parent), str(Path(cargo).parent), env.get('PATH', '')])
     env.update(CGO_ENABLED='0', GOOS='linux', GOARCH=arch)
+    if runner:
+        # The musl target ships its own CRT and libc. Keep the host linker for build scripts.
+        env.setdefault('CARGO_TARGET_' + target.upper().replace('-', '_') + '_LINKER', 'rust-lld')
     env.setdefault('GOCACHE', str(ROOT / '.local/cache/go-build'))
     env.setdefault('GOMODCACHE', str(ROOT / '.local/cache/go-mod'))
     env.setdefault('CARGO_TARGET_DIR', str(ROOT / '.local/cache/build-local-babel'))
@@ -161,10 +175,10 @@ def build(args):
         messages = run(cargo, 'build', '--locked', '--release', '--package', 'babel-rs',
                        '--target', target, '--message-format=json-render-diagnostics', cwd=babel_source, env=env)
         shutil.copy2(cargo_artifact(messages), bundle / 'babel-rs')
-        versions = {'velvetd': run(bundle / 'velvetd', '--version'),
-                    'babel-rs': run(bundle / 'babel-rs', '--version')}
-        run(bundle / 'velvetctl', 'resolve', '--help')
-        run(bundle / 'babel-rs', 'check', '--config', babel_source / 'examples/babel-rs.toml')
+        versions = {'velvetd': run(*runner, bundle / 'velvetd', '--version'),
+                    'babel-rs': run(*runner, bundle / 'babel-rs', '--version')}
+        run(*runner, bundle / 'velvetctl', 'resolve', '--help')
+        run(*runner, bundle / 'babel-rs', 'check', '--config', babel_source / 'examples/babel-rs.toml')
         for name in ('velvetd', 'velvetctl', 'babel-rs'):
             (bundle / name).chmod(0o755)
         info = {'built_at': datetime.now(timezone.utc).isoformat(), 'platform': f'linux/{arch}',
@@ -186,7 +200,8 @@ def main(argv=None):
     parser.add_argument('--babel-repo', type=Path, default=ROOT.parent / 'babel-rs')
     parser.add_argument('--babel-source', choices=('worktree', 'pinned'), default='worktree',
                         help='worktree includes local Babel changes (default); pinned exports the Fabric E2E revision')
-    parser.add_argument('--output', type=Path, default=ROOT / '.local/dist', help='bundle directory, with an atomically updated latest symlink')
+    parser.add_argument('--arch', choices=MACHINES, help='Linux target architecture (default: native)')
+    parser.add_argument('--output', type=Path, help='bundle directory (default: .local/dist[/ARCH])')
     parser.add_argument('--go', default=os.environ.get('VELVET_GO_BIN'), help='Go executable')
     parser.add_argument('--cargo', default=os.environ.get('VELVET_CARGO_BIN'), help='Cargo executable')
     try:

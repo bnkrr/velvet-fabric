@@ -18,8 +18,12 @@ class BuildLocalTests(unittest.TestCase):
         self.root = Path(self.temporary.name)
 
     def test_go_and_rust_use_the_same_linux_architecture(self):
-        self.assertEqual(MODULE.linux_targets('x86_64'), ('amd64', 'x86_64-unknown-linux-musl'))
-        self.assertEqual(MODULE.linux_targets('aarch64'), ('arm64', 'aarch64-unknown-linux-musl'))
+        amd64 = ('amd64', 'x86_64-unknown-linux-musl')
+        arm64 = ('arm64', 'aarch64-unknown-linux-musl')
+        self.assertEqual(MODULE.linux_targets('x86_64'), amd64)
+        self.assertEqual(MODULE.linux_targets('aarch64'), arm64)
+        self.assertEqual(MODULE.linux_targets('aarch64', 'amd64'), amd64)
+        self.assertEqual(MODULE.linux_targets('x86_64', 'arm64'), arm64)
 
     def test_cargo_uses_reported_binary_with_spaces_and_custom_target(self):
         messages = [
