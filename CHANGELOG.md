@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.9.0
+
+- Adopt NodeSpec `velvet.io/v1alpha3`. Use `fabric.vfp_prefix` and optional
+  `node.vfp_address` for the IPv6 host on `vv-vfp`. Move service addresses to
+  externally managed `vv-lo` and list additional Core ranges in `fabric.prefixes`.
+  Managed Babel redistributes both interfaces' addresses.
+- Select Domain tables by source at priority 20000, then the shared table by
+  destination at 20010. Domain views include all admitted ordinary returns.
+  Supply early local Access delivery before upgrading. Only business
+  announcements create local `throw` routes.
+- Local builds support cross-compilation for Linux amd64 and arm64 and
+  produce static musl Babel binaries. Fabric archives ship separately from Babel.
+
+**Upgrade and rollback.** Install [babel-rs 0.8.5](https://github.com/bnkrr/babel-rs/releases/tag/v0.8.5)
+when using managed routing. Follow the [NodeSpec migration guide](README.md#core-routing)
+and preserve the node UUID. The VFP wire format is unchanged. Older Fabric
+binaries require the previous NodeSpec and matching Babel configuration. Stop
+external address management before restoring an old node IPv4 assignment.
+
 ## 0.8.3
 
 - Support optional, fixed IPv4 node loopbacks alongside IPv6 loopbacks. Existing

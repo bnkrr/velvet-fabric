@@ -975,6 +975,11 @@ implement these lifecycle rules.
 
 ### 8.11 Baseline discovery, selection, and inference
 
+In the Linux implementation, routed discovery considers reachable IPv6
+`/128` destinations inside `fabric.vfp_prefix` in the shared Fabric table.
+The local `LOOPBACK_V6` belongs to `vv-vfp`. Keep additional service addresses
+on `vv-lo` outside this dedicated pool so they do not become discovery targets.
+
 Dynamic Link is an optimization over an existing routed path. VFP neither
 distributes nor computes loopback routes. Given a reachable node loopback `L`,
 a node discovers its target by connecting TCP to `[L]:VFP_PORT`, exchanging

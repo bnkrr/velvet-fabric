@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/velvet-fabric/velvet-fabric/internal/reconcile"
+	"github.com/velvet-fabric/velvet-fabric/internal/spec"
 )
 
 // Match the generated daemon budget; forced stop leaves one second of margin.
@@ -325,6 +326,8 @@ func Render(plan *reconcile.BabelPlan, linkOrigins map[string][]netip.Prefix) []
 	}
 	output.WriteString("]\nlink_type = \"wired\"\n\n")
 	output.WriteString("[interfaces.metric]\ntype = \"wired\"\nnominal_cost = 96\n\n")
+	// Address sources are independent of the set of admitted Babel Links.
+	fmt.Fprintf(&output, "[[redistribute]]\ninterfaces = [%q, %q]\nmetric = 0\n\n", spec.VFPInterface, spec.ServiceInterface)
 	for _, origin := range origins {
 		output.WriteString("[[origins]]\n")
 		fmt.Fprintf(&output, "destination = %s\n", strconv.Quote(origin.Destination.String()))

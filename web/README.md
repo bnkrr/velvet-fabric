@@ -6,17 +6,24 @@ CDN, external fonts or network requests. It uses native Web Crypto X25519 for
 WireGuard keys; a browser without X25519 can still import and edit existing
 configs but cannot generate keys or derive their public keys.
 
-The page edits all current NodeSpec fields, including optional values and
+The page edits all current `velvet.io/v1alpha3` NodeSpec fields, including optional values and
 explicit zeroes. It supports multiple nodes, paired static Peers, Fabric and
 Domain routes/announcements, Babel, Dynamic Links and Durable policy. Routing
 and Dynamic Links have separate controls. Static routes are entered explicitly
-as destination prefixes and next-hop Peer aliases; paths are not auto-computed.
+as destination prefixes and next-hop Peer aliases. Paths are not auto-computed.
+
+`fabric.vfp_prefix` provides the IPv6 pool for `vv-vfp`. Set
+`node.vfp_address` only to override the derived address. Enter additional
+IPv4 or IPv6 Core ranges under `fabric.prefixes`, one CIDR per line.
+The host or service assigns the actual addresses to `vv-lo`. With Babel
+enabled, eligible host addresses are advertised while present. Each Domain
+inherits the shared routes and adds its own source-specific routes.
 
 The two three-node presets reproduce `examples/static_minimal` and
 `examples/dynamic_minimal`, generating fresh keys and UUIDs. Replace their
 documentation endpoint addresses before deployment. Optional fields left blank
-remain omitted; Peer ports can inherit node settings or explicitly override
-them, including zero. A shared-parameter button copies Fabric keys/pools/VFP
+remain omitted. Each Peer can specify its own port or range, including zero
+for a system-assigned port. A shared-parameter button copies Fabric keys/pools/VFP
 port, while routes and table IDs remain per node.
 
 Import one or several NodeSpec JSON files at once (or an array of NodeSpecs).

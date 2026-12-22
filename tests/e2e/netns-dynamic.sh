@@ -147,7 +147,7 @@ for source in ${nodes}; do
 done
 
 for node in ${nodes}; do
-  ip -n "$(namespace "${node}")" -o -6 addr show dev vv-loop scope global | grep -q 'fd78:abcd::'
+  ip -n "$(namespace "${node}")" -o -6 addr show dev vv-vfp scope global | grep -q 'fd78:abcd::'
 done
 
 # Invalid NodeSpec reload is rejected without disturbing the active generation;
@@ -412,8 +412,8 @@ wait_route_device -6 20000 fd78:abcd::8/128 202 vdl-xc-2000
 wait_route_device -4 20030 10.60.2.0/24 203 vdl-xb-2000
 test -z "$(ip -n "$(namespace ea)" -4 route show table main dev vdl-xc-2000)"
 test -z "$(ip -n "$(namespace ea)" -6 route show table main dev vdl-xc-2000 | grep -v '^fe80::/64 ' || true)"
-test -z "$(ip -n "$(namespace ea)" -6 route show table main dev vv-loop | grep -v '^fe80::/64 ' || true)"
-ip -n "$(namespace ea)" -o -6 addr show dev vv-loop scope global | grep -q noprefixroute
+test -z "$(ip -n "$(namespace ea)" -6 route show table main dev vv-vfp | grep -v '^fe80::/64 ' || true)"
+ip -n "$(namespace ea)" -o -6 addr show dev vv-vfp scope global | grep -q noprefixroute
 echo "Dynamic Link mesh routes: PASS"
 for source in ${nodes}; do
   for index in 1 2 3 4 5 6 7 8; do

@@ -23,7 +23,9 @@ import (
 )
 
 const (
-	APIVersion            = "velvet.io/v1alpha2"
+	VFPInterface          = "vv-vfp"
+	ServiceInterface      = "vv-lo"
+	APIVersion            = "velvet.io/v1alpha3"
 	Kind                  = "NodeSpec"
 	DefaultVFPPort        = 58420
 	DefaultRoutingTableID = 20000
@@ -45,14 +47,14 @@ type NodeSpec struct {
 }
 
 type FabricSpec struct {
-	PSK              string `json:"psk"`
-	LinkPrefixV4     string `json:"link_prefix_v4,omitempty"`
-	LinkPrefixV6     string `json:"link_prefix_v6,omitempty"`
-	LoopbackPrefixV4 string `json:"loopback_prefix_v4,omitempty"`
-	LoopbackPrefixV6 string `json:"loopback_prefix_v6"`
-	VFPPort          *int   `json:"vfp_port,omitempty"`
-	RoutingTableID   *int   `json:"routing_table_id,omitempty"`
-	StaticRoutes     Routes `json:"static_routes,omitempty"`
+	PSK            string   `json:"psk"`
+	LinkPrefixV4   string   `json:"link_prefix_v4,omitempty"`
+	LinkPrefixV6   string   `json:"link_prefix_v6,omitempty"`
+	Prefixes       []string `json:"prefixes,omitempty"`
+	VFPPrefix      string   `json:"vfp_prefix"`
+	VFPPort        *int     `json:"vfp_port,omitempty"`
+	RoutingTableID *int     `json:"routing_table_id,omitempty"`
+	StaticRoutes   Routes   `json:"static_routes,omitempty"`
 }
 
 type BabelSpec struct {
@@ -75,10 +77,9 @@ const (
 )
 
 type Node struct {
-	UID               NodeUID `json:"uid"`
-	PrivateKey        string  `json:"private_key"`
-	LoopbackAddressV4 string  `json:"loopback_address_v4,omitempty"`
-	LoopbackAddressV6 string  `json:"loopback_address_v6,omitempty"`
+	UID        NodeUID `json:"uid"`
+	PrivateKey string  `json:"private_key"`
+	VFPAddress string  `json:"vfp_address,omitempty"`
 }
 
 type NodeUID struct {
@@ -132,7 +133,7 @@ func (d DomainSpec) IsAccessPrefix(prefix netip.Prefix) bool {
 
 func (f FabricSpec) InfrastructurePrefixes() []netip.Prefix {
 	var prefixes []netip.Prefix
-	for _, raw := range []string{f.LoopbackPrefixV6, f.LoopbackPrefixV4, f.LinkPrefixV4, f.LinkPrefixV6} {
+	for _, raw := range append([]string{f.VFPPrefix, f.LinkPrefixV4, f.LinkPrefixV6}, f.Prefixes...) {
 		if prefix, err := netip.ParsePrefix(raw); err == nil {
 			prefixes = append(prefixes, prefix)
 		}
@@ -272,8 +273,7 @@ func (s *NodeSpec) Validate() error {
 	}
 	linkV4, linkV4Err := parseOptionalPool(s.Fabric.LinkPrefixV4, true, 30)
 	linkV6, linkV6Err := parseOptionalPool(s.Fabric.LinkPrefixV6, false, 126)
-	loopV4, loopV4Err := parseLoopbackPoolV4(s.Fabric.LoopbackPrefixV4)
-	loopV6, loopV6Err := parsePool(s.Fabric.LoopbackPrefixV6, false, 128)
+	vfp, vfpErr := parsePool(s.Fabric.VFPPrefix, false, 128)
 	appendPrefixProblem := func(name string, err error) {
 		if err != nil {
 			problems = append(problems, "fabric."+name+" "+err.Error())
@@ -281,10 +281,24 @@ func (s *NodeSpec) Validate() error {
 	}
 	appendPrefixProblem("link_prefix_v4", linkV4Err)
 	appendPrefixProblem("link_prefix_v6", linkV6Err)
-	appendPrefixProblem("loopback_prefix_v4", loopV4Err)
-	appendPrefixProblem("loopback_prefix_v6", loopV6Err)
-	if loopV4.Overlaps(linkV4) {
-		problems = append(problems, "fabric.loopback_prefix_v4 overlaps fabric.link_prefix_v4")
+	appendPrefixProblem("vfp_prefix", vfpErr)
+	if vfp.IsValid() && !vfp.Addr().IsGlobalUnicast() {
+		problems = append(problems, "fabric.vfp_prefix must be an IPv6 unicast prefix")
+	}
+	if vfp.Overlaps(linkV6) {
+		problems = append(problems, "fabric.vfp_prefix overlaps fabric.link_prefix_v6")
+	}
+	for i, raw := range s.Fabric.Prefixes {
+		prefix, err := parseCanonicalPrefix(raw)
+		where := fmt.Sprintf("prefixes[%d]", i)
+		switch {
+		case err != nil:
+			appendPrefixProblem(where, err)
+		case prefix.Bits() == 0 || prefix.Addr().Is4In6():
+			problems = append(problems, "fabric."+where+" must not be a default or IPv4-mapped prefix")
+		case prefix.Overlaps(vfp) || prefix.Overlaps(linkV6) || prefix.Overlaps(linkV4):
+			problems = append(problems, "fabric."+where+" overlaps a VFP or Link pool")
+		}
 	}
 	if s.Fabric.VFPPort != nil && (*s.Fabric.VFPPort < 1 || *s.Fabric.VFPPort > 65535) {
 		problems = append(problems, "fabric.vfp_port must be between 1 and 65535")
@@ -335,28 +349,14 @@ func (s *NodeSpec) Validate() error {
 	if privateKeyErr != nil {
 		problems = append(problems, "node.private_key must be an inline base64 WireGuard key")
 	}
-	validateLoopback := func(name, raw string, pool netip.Prefix, poolErr error, ipv4 bool) {
-		if raw == "" {
-			return
-		}
+	if raw := s.Node.VFPAddress; raw != "" {
 		addr, err := netip.ParseAddr(raw)
-		if err != nil || addr.Is4() != ipv4 || !validUnicast(addr) {
-			problems = append(problems, "node."+name+" must be a valid unicast address")
-			return
-		}
-		if poolErr != nil {
-			return
-		}
-		if !pool.IsValid() {
-			problems = append(problems, "node.loopback_address_v4 requires fabric.loopback_prefix_v4")
-		} else if !pool.Contains(addr) {
-			problems = append(problems, "node."+name+" is outside its Fabric loopback prefix")
-		} else if ipv4 && pool.Bits() < 31 && (addr == pool.Addr() || !pool.Contains(addr.Next())) {
-			problems = append(problems, "node.loopback_address_v4 must not be the network or broadcast address")
+		if err != nil || !addr.Is6() || addr.Is4In6() || !addr.IsGlobalUnicast() || addr.Zone() != "" {
+			problems = append(problems, "node.vfp_address must be an IPv6 unicast address")
+		} else if vfpErr == nil && !vfp.Contains(addr) {
+			problems = append(problems, "node.vfp_address is outside fabric.vfp_prefix")
 		}
 	}
-	validateLoopback("loopback_address_v4", s.Node.LoopbackAddressV4, loopV4, loopV4Err, true)
-	validateLoopback("loopback_address_v6", s.Node.LoopbackAddressV6, loopV6, loopV6Err, false)
 	if s.DynamicLinks != nil {
 		if err := s.DynamicLinks.ListenPorts.Validate(); err != nil {
 			problems = append(problems, "dynamic_links: "+err.Error())
@@ -422,7 +422,7 @@ func (s *NodeSpec) Validate() error {
 		if name == "" {
 			name = InterfaceName(s.Node.UID, peer.Name, peer.PublicKey)
 		}
-		if !validInterfaceName(name) {
+		if !validInterfaceName(name) || name == VFPInterface || name == ServiceInterface {
 			problems = append(problems, where+".interface_name is invalid")
 		} else if other, ok := interfaces[name]; ok {
 			problems = append(problems, fmt.Sprintf("%s resolves to interface %q already used by peer %q", where, name, other))
@@ -474,17 +474,14 @@ func (s *BabelSpec) IsEnabled() bool {
 func ParseKey(value string) (wgtypes.Key, error) { return wgtypes.ParseKey(strings.TrimSpace(value)) }
 func ParsePSK(value string) ([]byte, error)      { return parseInlineKey(value) }
 
-func ParseFabricPrefixes(f FabricSpec) (link4, link6, loop4, loop6 netip.Prefix, err error) {
+func ParseFabricPrefixes(f FabricSpec) (link4, link6, vfp netip.Prefix, err error) {
 	if link4, err = parseOptionalPool(f.LinkPrefixV4, true, 30); err != nil {
 		return
 	}
 	if link6, err = parseOptionalPool(f.LinkPrefixV6, false, 126); err != nil {
 		return
 	}
-	if loop4, err = parseLoopbackPoolV4(f.LoopbackPrefixV4); err != nil {
-		return
-	}
-	loop6, err = parsePool(f.LoopbackPrefixV6, false, 128)
+	vfp, err = parsePool(f.VFPPrefix, false, 128)
 	return
 }
 
@@ -643,10 +640,6 @@ func linkBits(addr netip.Addr) int {
 	}
 	return 126
 }
-func validUnicast(addr netip.Addr) bool {
-	return addr.IsValid() && !addr.IsUnspecified() && !addr.IsMulticast() && !addr.IsLinkLocalUnicast() && addr.String() != "255.255.255.255"
-}
-
 func validateRouting(s *NodeSpec, peerNames map[string]struct{}) []string {
 	var problems []string
 	if s.DynamicLinks != nil && s.DynamicLinks.RecoveryTimeoutSeconds != nil && (*s.DynamicLinks.RecoveryTimeoutSeconds < 30 || *s.DynamicLinks.RecoveryTimeoutSeconds > 604800) {
@@ -826,26 +819,16 @@ func parsePool(raw string, ipv4 bool, targetBits int) (netip.Prefix, error) {
 	if err != nil || prefix != prefix.Masked() {
 		return netip.Prefix{}, errors.New("must be a canonical network prefix")
 	}
-	if prefix.Addr().Is4() != ipv4 {
+	if prefix.Addr().Is4() != ipv4 || prefix.Addr().Is4In6() {
 		return netip.Prefix{}, errors.New("has the wrong address family")
+	}
+	if prefix.Bits() == 0 {
+		return netip.Prefix{}, errors.New("must not be a default route")
 	}
 	if prefix.Bits() > targetBits {
 		return netip.Prefix{}, fmt.Errorf("must be no longer than /%d", targetBits)
 	}
 	return prefix, nil
-}
-
-func parseLoopbackPoolV4(raw string) (netip.Prefix, error) {
-	pool, err := parseOptionalPool(raw, true, 32)
-	if err != nil || !pool.IsValid() {
-		return pool, err
-	}
-	for _, reserved := range []string{"0.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16", "224.0.0.0/3"} {
-		if pool.Overlaps(netip.MustParsePrefix(reserved)) {
-			return netip.Prefix{}, fmt.Errorf("overlaps reserved IPv4 range %s", reserved)
-		}
-	}
-	return pool, nil
 }
 
 func parseOptionalPool(raw string, ipv4 bool, targetBits int) (netip.Prefix, error) {

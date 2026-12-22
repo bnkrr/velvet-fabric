@@ -1,9 +1,9 @@
 {
-  "api_version": "velvet.io/v1alpha2",
+  "api_version": "velvet.io/v1alpha3",
   "kind": "NodeSpec",
   "fabric": {
     "psk": "<FABRIC_PSK>",
-    "loopback_prefix_v6": "fd78:abcd::/48",
+    "vfp_prefix": "fd78:abcd::/48",
     "routing_table_id": 20000,
     "static_routes": {
       "b": [
@@ -16,7 +16,7 @@
       "name": "a"
     },
     "private_key": "<A_PRIVATE_KEY>",
-    "loopback_address_v6": "fd78:abcd::1"
+    "vfp_address": "fd78:abcd::1"
   },
   "peers": [
     {

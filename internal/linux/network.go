@@ -128,7 +128,7 @@ func ensureOwnedLink(name, owner, linkType, description string, create func() er
 	if err != nil {
 		return nil, err
 	}
-	if !created && !strings.HasPrefix(device.Attrs().Alias, ownerPrefix) {
+	if !created && (linkType == "dummy" && device.Attrs().Alias != owner || !strings.HasPrefix(device.Attrs().Alias, ownerPrefix)) {
 		return nil, fmt.Errorf("interface %q exists but is not %s", name, description)
 	}
 	return setLinkAlias(device, owner)

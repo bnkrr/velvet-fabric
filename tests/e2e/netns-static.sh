@@ -80,11 +80,11 @@ ip -n "${ns_a}" -6 rule add priority 32003 to 2001:db8:dead::/48 lookup 20000 pr
 
 cat > "${runtime}/a.json" <<EOF
 {
-  "api_version": "velvet.io/v1alpha2",
+  "api_version": "velvet.io/v1alpha3",
   "kind": "NodeSpec",
   "fabric": {
     "psk": "${fabric_psk}",
-    "loopback_prefix_v6": "fd78:1234:5678::/48"
+    "vfp_prefix": "fd78:1234:5678::/48"
   },
   "node": {"uid": {"name": "a"}, "private_key": "${a_private}"},
   "peers": [{
@@ -99,11 +99,11 @@ EOF
 
 cat > "${runtime}/b.json" <<EOF
 {
-  "api_version": "velvet.io/v1alpha2",
+  "api_version": "velvet.io/v1alpha3",
   "kind": "NodeSpec",
   "fabric": {
     "psk": "${fabric_psk}",
-    "loopback_prefix_v6": "fd78:1234:5678::/48"
+    "vfp_prefix": "fd78:1234:5678::/48"
   },
   "node": {"uid": {"name": "b"}, "private_key": "${b_private}"},
   "peers": [{
@@ -179,8 +179,8 @@ a_control6=$(ip -n "${ns_a}" -o -6 addr show dev vl-a-b scope link | awk '$4 ~ /
 b_control6=$(ip -n "${ns_b}" -o -6 addr show dev vl-b-custom scope link | awk '$4 ~ /^fe80:/ {print $4}' | cut -d/ -f1)
 test -n "${a_control6}" && test -n "${b_control6}"
 test "${a_control6}" != "${b_control6}"
-a_loop6=$(ip -n "${ns_a}" -o -6 addr show dev vv-loop scope global | awk '{print $4}' | cut -d/ -f1)
-b_loop6=$(ip -n "${ns_b}" -o -6 addr show dev vv-loop scope global | awk '{print $4}' | cut -d/ -f1)
+a_loop6=$(ip -n "${ns_a}" -o -6 addr show dev vv-vfp scope global | awk '{print $4}' | cut -d/ -f1)
+b_loop6=$(ip -n "${ns_b}" -o -6 addr show dev vv-vfp scope global | awk '{print $4}' | cut -d/ -f1)
 test -n "${a_loop6}" && test -n "${b_loop6}"
 test "$(ip -n "${ns_a}" -o -4 addr show dev vl-a-b | wc -l)" -eq 0
 test "$(ip -n "${ns_b}" -o -4 addr show dev vl-b-custom | wc -l)" -eq 0

@@ -242,9 +242,9 @@ def scenario(case):
                               "listen_ports": 52000+number if node == "c" else 51000+number,
                               "endpoints": [endpoint(wan_addresses[leaf], 51000+number) if node == "c" else endpoint(wan_addresses["c"], 52000+number)],
                               "persistent_keepalive_seconds": 1})
-            spec = {"api_version": "velvet.io/v1alpha2", "kind": "NodeSpec",
-                    "fabric": {"psk": psk, "loopback_prefix_v6": "fd78:7777::/48", "routing_table_id": 20000},
-                    "node": {"uid": {"name": node, "uuid": uid}, "private_key": keys[node], "loopback_address_v6": f"fd78:7777::{index}"},
+            spec = {"api_version": "velvet.io/v1alpha3", "kind": "NodeSpec",
+                    "fabric": {"psk": psk, "vfp_prefix": "fd78:7777::/48", "routing_table_id": 20000},
+                    "node": {"uid": {"name": node, "uuid": uid}, "private_key": keys[node], "vfp_address": f"fd78:7777::{index}"},
                     "peers": peers, "babel": {"enabled": True, "executable": BABEL}}
             if node in ("a", "b"):
                 spec["dynamic_links"] = {"mode": "active" if config.get("initiator", node) == node else "passive", "allow_candidate_prefixes": [wan_prefix]}

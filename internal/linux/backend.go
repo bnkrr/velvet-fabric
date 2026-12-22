@@ -7,9 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"sync"
 
 	"github.com/velvet-fabric/velvet-fabric/internal/reconcile"
+	"github.com/velvet-fabric/velvet-fabric/internal/spec"
 	"github.com/vishvananda/netlink"
 	"golang.zx2c4.com/wireguard/wgctrl"
 )
@@ -42,7 +44,7 @@ func (b *Backend) PrepareRuntime(ctx context.Context, desired *reconcile.Desired
 	if err := rejectForeignTableState(desired); err != nil {
 		return err
 	}
-	return cleanupStaleLinks(desiredLinkNames(desired))
+	return cleanupStaleLinks(desiredLinkNames(desired), desired.UUID.String())
 }
 
 func (b *Backend) Reconcile(ctx context.Context, desired *reconcile.DesiredState, preserveRuntimeLinks bool) error {
@@ -72,7 +74,7 @@ func (b *Backend) Reconcile(ctx context.Context, desired *reconcile.DesiredState
 	}
 	// A renamed WireGuard interface may retain the same listen port. Remove it
 	// before creating its replacement so the port can be rebound.
-	if err := cleanupStaleLinks(desiredLinks); err != nil {
+	if err := cleanupStaleLinks(desiredLinks, desired.UUID.String()); err != nil {
 		return err
 	}
 
@@ -134,7 +136,7 @@ func (b *Backend) Verify(ctx context.Context, desired *reconcile.DesiredState) e
 
 func desiredLinkNames(desired *reconcile.DesiredState) map[string]struct{} {
 	names := make(map[string]struct{}, len(desired.Links)+1)
-	names[reconcile.LoopbackInterface] = struct{}{}
+	names[spec.VFPInterface] = struct{}{}
 	for _, plan := range desired.Links {
 		names[plan.InterfaceName] = struct{}{}
 	}
@@ -145,11 +147,11 @@ func desiredLinkNames(desired *reconcile.DesiredState) map[string]struct{} {
 }
 
 func reconcileNodeLoopback(desired *reconcile.DesiredState) error {
-	device, err := ensureOwnedDummy(reconcile.LoopbackInterface, desired.LoopbackOwnerAlias)
+	device, err := ensureOwnedDummy(spec.VFPInterface, desired.VFPOwnerAlias)
 	if err != nil {
 		return err
 	}
-	if err := reconcileGlobalAddresses(device, desired.LoopbackPrefixes()); err != nil {
+	if err := reconcileGlobalAddresses(device, []netip.Prefix{desired.VFPHost()}); err != nil {
 		return fmt.Errorf("reconcile node loopback addresses: %w", err)
 	}
 	if err := netlink.LinkSetUp(device); err != nil {
@@ -159,8 +161,8 @@ func reconcileNodeLoopback(desired *reconcile.DesiredState) error {
 }
 
 func verifyNodeLoopback(desired *reconcile.DesiredState) error {
-	device, err := netlink.LinkByName(reconcile.LoopbackInterface)
-	if err != nil || device.Type() != "dummy" || device.Attrs().Alias != desired.LoopbackOwnerAlias {
+	device, err := netlink.LinkByName(spec.VFPInterface)
+	if err != nil || device.Type() != "dummy" || device.Attrs().Alias != desired.VFPOwnerAlias {
 		return errors.New("node loopback interface is missing or not owned by this node")
 	}
 	if device.Attrs().Flags&net.FlagUp == 0 {
@@ -170,10 +172,8 @@ func verifyNodeLoopback(desired *reconcile.DesiredState) error {
 	if err != nil {
 		return err
 	}
-	for _, loopback := range desired.LoopbackPrefixes() {
-		if !addressPresent(addresses, loopback) {
-			return fmt.Errorf("node loopback %s is missing", loopback)
-		}
+	if !addressPresent(addresses, desired.VFPHost()) {
+		return fmt.Errorf("VFP address %s is missing", desired.VFPHost())
 	}
 	return nil
 }

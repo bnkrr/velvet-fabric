@@ -69,11 +69,8 @@ func resolve(arguments []string) {
 	}
 	result := map[string]any{
 		"api_version": spec.APIVersion, "node_uid": desired.UID,
-		"loopback_v6": desired.LoopbackV6.String(), "loopback_interface": reconcile.LoopbackInterface,
+		"vfp_address": desired.LoopbackV6.String(), "vfp_interface": spec.VFPInterface,
 		"vfp_port": desired.VFPPort, "fabric_table_id": desired.FabricTableID, "links": links,
-	}
-	if desired.LoopbackV4.IsValid() {
-		result["loopback_v4"] = desired.LoopbackV4.String()
 	}
 	_ = json.NewEncoder(os.Stdout).Encode(result)
 }

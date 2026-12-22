@@ -9,8 +9,21 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/velvet-fabric/velvet-fabric/internal/reconcile"
+	"github.com/velvet-fabric/velvet-fabric/internal/spec"
 	"github.com/vishvananda/netlink"
 )
+
+func ownedNodeInterface(device netlink.Link, node string) bool {
+	name, alias := device.Attrs().Name, device.Attrs().Alias
+	if name == spec.ServiceInterface {
+		return false
+	}
+	if device.Type() == "dummy" {
+		return (name == spec.VFPInterface && alias == "velvet:vfp:"+node) ||
+			(name == "vv-loop" && alias == "velvet:loopback:"+node)
+	}
+	return device.Type() == "wireguard" && strings.HasPrefix(alias, "velvet:link:"+node+":")
+}
 
 // RetireInstance runs only after the independent Babel service has stopped and
 // while the caller owns the same namespace lock used by velvetd startup.
@@ -27,8 +40,7 @@ func RetireInstance(ctx context.Context, node string, tables []int) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		alias := device.Attrs().Alias
-		if (device.Type() == "wireguard" && strings.HasPrefix(alias, "velvet:link:"+node+":")) || (device.Type() == "dummy" && alias == "velvet:loopback:"+node) {
+		if ownedNodeInterface(device, node) {
 			if err := netlink.LinkDel(device); err != nil {
 				return err
 			}

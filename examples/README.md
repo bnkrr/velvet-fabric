@@ -22,8 +22,8 @@ Fabric infrastructure; these minimal examples provide IPv4 client access.
 All three nodes configure Domain `internet`, table `20001`, and the complete
 source set `10.100.20.0/24`. A announces that pool in `domains.internet.announcements`;
 C announces `0.0.0.0/0` in `domains.internet.announcements`. B has no local
-announcements. Velvet generates `from 10.100.20.0/24 lookup 20001` and
-`to 10.100.20.0/24 lookup 20000` on every node. Unmatched host traffic keeps its
+announcements. Velvet generates `from 10.100.20.0/24 lookup 20001` at priority
+20000 and `to 10.100.20.0/24 lookup 20000` at priority 20010 on every node. Unmatched host traffic keeps its
 existing routing policy.
 
 ## Prepare and start
@@ -59,13 +59,17 @@ sudo velvetd --config /etc/velvet/node.json
 
 The configs manage Fabric, not WG/IKEv2 Access services or Internet NAT.
 On A, the Access service must deliver `10.100.20.0/24` locally and give clients
-a route/default route through A. For a host-originated demonstration without
+a route/default route through A. Install a destination rule before Fabric
+to select the Access table. For a connected LAN in the main table, use
+`suppress_prefixlength 0` so a missing LAN path skips the host default and
+reaches the Fabric guards. For a host-originated demonstration without
 an Access service, create a dummy interface on A:
 
 ```sh
 sudo ip link add access0 type dummy
 sudo ip address add 10.100.20.1/24 dev access0
 sudo ip link set access0 up
+sudo ip rule add priority 10000 to 10.100.20.0/24 lookup main suppress_prefixlength 0
 ```
 
 On C, provide a working upstream route in the host's main table. For the
@@ -112,7 +116,7 @@ The regression uses these templates directly, substitutes only keys/UUIDs and
 the Babel executable path, and creates a real client namespace behind A plus
 an upstream namespace behind C. It checks the A–B–C next hops, client ping
 through C's NAT, return traffic, node loopbacks and static versus Babel route
-ownership. It does not install external return-selection rules.
+ownership. It installs the local Access delivery rule shown above on A.
 
 On a disposable root Linux test host with the network tools installed:
 

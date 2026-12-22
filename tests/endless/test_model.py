@@ -32,7 +32,7 @@ def observation_fixture(dynamic=True, topology=None):
             wg[f'vdl-{remote}'] = {'public': f'dynamic-{node}-{remote}', 'port': 31000 + remote, 'peers': [
                 {'public': f'dynamic-{remote}-{node}', 'handshake': 100, 'allowed': ['0.0.0.0/0', '::/0']}]}
         observations[node] = {'wg': wg, 'fib': [], 'main': [
-            {'dst': prefix(node), 'dev': 'vv-loop', 'protocol': 'kernel'}], 'status': {'runtime': {
+            {'dst': prefix(node), 'dev': 'vv-vfp', 'protocol': 'kernel'}], 'status': {'runtime': {
                 'established_links': len(static), 'dynamic_links': len(neighbors - peers),
                 'babel': {'state': 'running'}}}}
     for node in topology.active:

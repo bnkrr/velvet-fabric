@@ -13,8 +13,6 @@ import (
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 )
 
-const LoopbackInterface = "vv-loop"
-
 const BabelDynamicProtocol = 203
 
 // Managed Babel uses cost 96 and loopback origin metrics divisible by 96.
@@ -34,28 +32,26 @@ const (
 type DesiredState struct {
 	// RetainedLinks protects verified runtime generations during startup cleanup.
 	// They are not configured or treated as static peers.
-	RetainedLinks      []LinkPlan `json:"-"`
-	Ports              spec.PortChoice
-	Durable            spec.DurableSettings
-	UID                spec.NodeUID
-	UUID               uuid.UUID
-	FabricPSK          []byte
-	LinkPoolV4         netip.Prefix
-	LinkPoolV6         netip.Prefix
-	LoopbackPoolV4     netip.Prefix
-	LoopbackPoolV6     netip.Prefix
-	LoopbackV4         netip.Addr
-	LoopbackV6         netip.Addr
-	VFPPort            int
-	FabricTableID      int
-	LoopbackOwnerAlias string
-	Forwarding         bool
-	Links              []LinkPlan
-	Routes             []RoutePlan
-	Rules              []RulePlan
-	Babel              *BabelPlan
-	DynamicLinks       *DynamicLinksPlan
-	PrivateKey         wgtypes.Key
+	RetainedLinks  []LinkPlan `json:"-"`
+	Ports          spec.PortChoice
+	Durable        spec.DurableSettings
+	UID            spec.NodeUID
+	UUID           uuid.UUID
+	FabricPSK      []byte
+	LinkPoolV4     netip.Prefix
+	LinkPoolV6     netip.Prefix
+	LoopbackPoolV6 netip.Prefix
+	LoopbackV6     netip.Addr
+	VFPPort        int
+	FabricTableID  int
+	VFPOwnerAlias  string
+	Forwarding     bool
+	Links          []LinkPlan
+	Routes         []RoutePlan
+	Rules          []RulePlan
+	Babel          *BabelPlan
+	DynamicLinks   *DynamicLinksPlan
+	PrivateKey     wgtypes.Key
 }
 
 type DynamicLinksPlan struct {
@@ -130,14 +126,8 @@ type BabelView struct {
 
 const DefaultStateDir = "/var/lib/velvet"
 
-// LoopbackPrefixes are installed on vv-loop and originated together. VFP
-// discovery and signalling always use the IPv6 address.
-func (s *DesiredState) LoopbackPrefixes() []netip.Prefix {
-	prefixes := []netip.Prefix{netip.PrefixFrom(s.LoopbackV6, 128)}
-	if s.LoopbackV4.IsValid() {
-		prefixes = append(prefixes, netip.PrefixFrom(s.LoopbackV4, 32))
-	}
-	return prefixes
+func (s *DesiredState) VFPHost() netip.Prefix {
+	return netip.PrefixFrom(s.LoopbackV6, 128)
 }
 
 func BuildDesiredState(nodeSpec *spec.NodeSpec) (*DesiredState, error) {
@@ -153,7 +143,7 @@ func BuildDesiredStateIn(nodeSpec *spec.NodeSpec, stateDir string) (*DesiredStat
 	if err != nil {
 		return nil, err
 	}
-	link4, link6, loop4, loop6, err := spec.ParseFabricPrefixes(nodeSpec.Fabric)
+	link4, link6, loop6, err := spec.ParseFabricPrefixes(nodeSpec.Fabric)
 	if err != nil {
 		return nil, err
 	}
@@ -162,23 +152,20 @@ func BuildDesiredStateIn(nodeSpec *spec.NodeSpec, stateDir string) (*DesiredStat
 		return nil, fmt.Errorf("parse node private key: %w", err)
 	}
 	uid := nodeSpec.ParsedUUID()
-	localLoop6, err := link.DeriveLoopbackV6(fabricPSK, uid, loop6, nodeSpec.Node.LoopbackAddressV6)
+	localLoop6, err := link.DeriveLoopbackV6(fabricPSK, uid, loop6, nodeSpec.Node.VFPAddress)
 	if err != nil {
-		return nil, fmt.Errorf("derive loopbacks: %w", err)
+		return nil, fmt.Errorf("derive VFP address: %w", err)
 	}
 	desired := &DesiredState{
 		Ports:   nodeSpec.DynamicPorts(),
 		Durable: spec.EffectiveDurable(nodeSpec.DynamicLinks),
 		UID:     nodeSpec.Node.UID, UUID: uid, FabricPSK: fabricPSK,
-		LinkPoolV4: link4, LinkPoolV6: link6, LoopbackPoolV4: loop4, LoopbackPoolV6: loop6,
+		LinkPoolV4: link4, LinkPoolV6: link6, LoopbackPoolV6: loop6,
 		LoopbackV6: localLoop6, VFPPort: nodeSpec.Fabric.EffectiveVFPPort(),
-		FabricTableID:      nodeSpec.Fabric.EffectiveRoutingTableID(),
-		LoopbackOwnerAlias: "velvet:loopback:" + uid.String(),
-		Forwarding:         len(nodeSpec.Fabric.StaticRoutes) > 0 || len(nodeSpec.Domains) > 0 || nodeSpec.Babel.IsEnabled(),
-		PrivateKey:         privateKey,
-	}
-	if nodeSpec.Node.LoopbackAddressV4 != "" {
-		desired.LoopbackV4 = netip.MustParseAddr(nodeSpec.Node.LoopbackAddressV4)
+		FabricTableID: nodeSpec.Fabric.EffectiveRoutingTableID(),
+		VFPOwnerAlias: "velvet:vfp:" + uid.String(),
+		Forwarding:    len(nodeSpec.Fabric.StaticRoutes) > 0 || len(nodeSpec.Domains) > 0 || nodeSpec.Babel.IsEnabled(),
+		PrivateKey:    privateKey,
 	}
 	if nodeSpec.DynamicLinks != nil {
 		dynamic := &DynamicLinksPlan{Mode: nodeSpec.DynamicLinks.Mode, RecoveryTimeout: 30 * time.Minute}
@@ -232,8 +219,8 @@ func BuildDesiredStateIn(nodeSpec *spec.NodeSpec, stateDir string) (*DesiredStat
 }
 
 // Kernel rule priorities are independent of the user-visible table IDs.
-const FabricRulePriority = 20000
-const DomainRulePriority = 20001
+const DomainRulePriority = 20000
+const FabricRulePriority = 20010
 const UnreachableMetric uint32 = 2147483647
 
 func sortedDomainNames(nodeSpec *spec.NodeSpec) []string {
@@ -253,81 +240,94 @@ func sourcePrefixes(domain spec.DomainSpec) []netip.Prefix {
 	return result
 }
 
+// SharedTables returns the base table and each loaded Domain with sources
+// of the given family, once regardless of how many source aliases it has.
+func (s *DesiredState) SharedTables(ipv4 bool) []int {
+	tables := []int{s.FabricTableID}
+	seen := map[int]bool{s.FabricTableID: true}
+	for _, rule := range s.Rules {
+		if rule.Source.IsValid() && rule.Source.Addr().Is4() == ipv4 && !seen[rule.TableID] {
+			seen[rule.TableID] = true
+			tables = append(tables, rule.TableID)
+		}
+	}
+	return tables
+}
+
+func sharedPrefixes(nodeSpec *spec.NodeSpec, names []string) []netip.Prefix {
+	prefixes := nodeSpec.Fabric.InfrastructurePrefixes()
+	for _, name := range names {
+		prefixes = append(prefixes, sourcePrefixes(nodeSpec.Domains[name])...)
+	}
+	return prefixes
+}
+
 func compileRouting(desired *DesiredState, nodeSpec *spec.NodeSpec, links map[string]LinkPlan) error {
-	routeKeys, ruleKeys := map[string]bool{}, map[string]bool{}
-	addRoute := func(route RoutePlan) {
-		metric := uint32(0)
-		if route.Metric != nil {
-			metric = *route.Metric
-		}
-		key := fmt.Sprintf("%d|%s|%d|%d", route.TableID, route.Prefix, route.Type, metric)
-		if !routeKeys[key] {
-			routeKeys[key] = true
-			desired.Routes = append(desired.Routes, route)
+	names := sortedDomainNames(nodeSpec)
+	for _, name := range names {
+		domain := nodeSpec.Domains[name]
+		for _, prefix := range sourcePrefixes(domain) {
+			desired.Rules = append(desired.Rules, RulePlan{TableID: domain.SourceTableID, Priority: DomainRulePriority, Source: prefix})
 		}
 	}
-	addRule := func(rule RulePlan) {
-		key := fmt.Sprintf("%d|%s|%s", rule.TableID, rule.Source, rule.Destination)
-		if !ruleKeys[key] {
-			ruleKeys[key] = true
-			desired.Rules = append(desired.Rules, rule)
-		}
-	}
+	tables := map[bool][]int{true: desired.SharedTables(true), false: desired.SharedTables(false)}
 	guard := func(table int, prefix netip.Prefix) {
 		metric := UnreachableMetric
-		addRoute(RoutePlan{TableID: table, Prefix: prefix, Type: RouteUnreachable, Metric: &metric})
+		desired.Routes = append(desired.Routes, RoutePlan{TableID: table, Prefix: prefix, Type: RouteUnreachable, Metric: &metric})
 	}
-	names := sortedDomainNames(nodeSpec)
-	tables := []int{desired.FabricTableID}
-	for _, name := range names {
-		tables = append(tables, nodeSpec.Domains[name].SourceTableID)
-	}
-	for _, pool := range nodeSpec.Fabric.InfrastructurePrefixes() {
-		addRule(RulePlan{TableID: desired.FabricTableID, Priority: FabricRulePriority, Destination: pool})
-		for _, table := range tables {
-			guard(table, pool)
+	seen := map[netip.Prefix]bool{}
+	for _, prefix := range sharedPrefixes(nodeSpec, names) {
+		if seen[prefix] {
+			continue
+		}
+		seen[prefix] = true
+		desired.Rules = append(desired.Rules, RulePlan{TableID: desired.FabricTableID, Priority: FabricRulePriority, Destination: prefix})
+		for _, table := range tables[prefix.Addr().Is4()] {
+			guard(table, prefix)
 		}
 	}
-	// Shared infrastructure is available in every Domain; business return paths
-	// are copied only into the Domain that owns their destination prefix.
-	if err := compilePeerRoutes(nodeSpec.Fabric.StaticRoutes, desired.FabricTableID, links, func(route RoutePlan) {
-		for _, table := range tables {
-			item := route
-			item.TableID = table
-			addRoute(item)
-		}
-	}); err != nil {
+	// At an equal destination a Domain's explicit business path wins over
+	// inherited static routes, regardless of Domain iteration order.
+	type destination struct {
+		table  int
+		prefix netip.Prefix
+	}
+	overrides := map[destination]bool{}
+	var shared []RoutePlan
+	addShared := func(route RoutePlan) { shared = append(shared, route) }
+	addBusiness := func(route RoutePlan) {
+		overrides[destination{route.TableID, route.Prefix}] = true
+		desired.Routes = append(desired.Routes, route)
+	}
+	if err := compilePeerRoutes(nodeSpec.Fabric.StaticRoutes, desired.FabricTableID, links, addShared); err != nil {
 		return err
 	}
 	for _, name := range names {
 		domain := nodeSpec.Domains[name]
-		for _, prefix := range sourcePrefixes(domain) {
-			addRule(RulePlan{TableID: domain.SourceTableID, Priority: DomainRulePriority, Source: prefix})
-			addRule(RulePlan{TableID: desired.FabricTableID, Priority: FabricRulePriority, Destination: prefix})
-			guard(desired.FabricTableID, prefix)
-			guard(domain.SourceTableID, prefix)
-		}
 		for _, canonical := range canonicalSources(domain.SourcePrefixes) {
-			zero := netip.PrefixFrom(netip.IPv6Unspecified(), 0)
-			if canonical.Addr().Is4() {
-				zero = netip.PrefixFrom(netip.IPv4Unspecified(), 0)
-			}
-			guard(domain.SourceTableID, zero)
+			guard(domain.SourceTableID, netip.PrefixFrom(canonical.Addr(), 0).Masked())
 		}
 		if err := compilePeerRoutes(domain.StaticRoutes, domain.SourceTableID, links, func(route RoutePlan) {
-			addRoute(route)
 			if domain.IsAccessPrefix(route.Prefix) {
-				route.TableID = desired.FabricTableID
-				addRoute(route)
+				addShared(route)
+			} else {
+				addBusiness(route)
 			}
 		}); err != nil {
 			return fmt.Errorf("domain %q: %w", name, err)
 		}
 		for _, announcement := range domain.Announcements {
 			prefix := netip.MustParsePrefix(announcement.Prefix)
-			addRoute(RoutePlan{TableID: domain.SourceTableID, Prefix: prefix, Type: RouteThrow})
-			if domain.IsAccessPrefix(prefix) {
-				addRoute(RoutePlan{TableID: desired.FabricTableID, Prefix: prefix, Type: RouteThrow})
+			if !domain.IsAccessPrefix(prefix) {
+				addBusiness(RoutePlan{TableID: domain.SourceTableID, Prefix: prefix, Type: RouteThrow})
+			}
+		}
+	}
+	for _, route := range shared {
+		for _, table := range tables[route.Prefix.Addr().Is4()] {
+			if !overrides[destination{table, route.Prefix}] {
+				route.TableID = table
+				desired.Routes = append(desired.Routes, route)
 			}
 		}
 	}
@@ -341,28 +341,20 @@ func compileBabel(desired *DesiredState, nodeSpec *spec.NodeSpec, stateDir strin
 	}
 	runtimeRoot := filepath.Join("/run/velvet-babel", desired.UUID.String())
 	stateRoot := filepath.Join(stateDir, desired.UUID.String())
-	ordinary := append([]netip.Prefix(nil), nodeSpec.Fabric.InfrastructurePrefixes()...)
 	names := sortedDomainNames(nodeSpec)
-	for _, name := range names {
-		ordinary = append(ordinary, sourcePrefixes(nodeSpec.Domains[name])...)
-	}
+	ordinary := sharedPrefixes(nodeSpec, names)
 	plan := &BabelPlan{
 		Executable: executable, ConfigPath: filepath.Join(stateRoot, "babel-rs.toml"), ControlPath: filepath.Join(runtimeRoot, "babel-rs.ctl"), StatePath: filepath.Join(stateRoot, "babel-rs-state.toml"),
 		Protocol: BabelDynamicProtocol, DeviceOnly: true, ManageRules: false,
 		ImportPrefixes: ordinary,
 		Views:          []BabelView{{TableID: desired.FabricTableID, ReturnPrefixes: ordinary}},
 	}
-	for _, prefix := range desired.LoopbackPrefixes() {
-		plan.Origins = append(plan.Origins, BabelOrigin{Destination: prefix})
-	}
 	for _, name := range names {
 		domain := nodeSpec.Domains[name]
-		allowed := append([]netip.Prefix(nil), nodeSpec.Fabric.InfrastructurePrefixes()...)
-		allowed = append(allowed, sourcePrefixes(domain)...)
 		for _, canonical := range canonicalSources(domain.SourcePrefixes) {
 			plan.ImportSources = append(plan.ImportSources, canonical)
 			var family []netip.Prefix
-			for _, prefix := range allowed {
+			for _, prefix := range ordinary {
 				if prefix.Addr().Is4() == canonical.Addr().Is4() {
 					family = append(family, prefix)
 				}

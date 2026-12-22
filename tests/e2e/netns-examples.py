@@ -61,6 +61,7 @@ def scenario(example, velvetd, babel, velvetctl):
 
             connect("a", "access0", "10.100.20.1/24", "client", "eth0", "10.100.20.2/24")
             connect("c", "uplink0", "198.51.100.1/30", "wan", "eth0", "198.51.100.2/30")
+            ip("a", "rule", "add", "priority", "10000", "to", "10.100.20.0/24", "lookup", "main", "suppress_prefixlength", "0")
             ip("client", "route", "add", "default", "via", "10.100.20.1")
             ip("c", "route", "add", "default", "via", "198.51.100.2", "dev", "uplink0")
             ip("wan", "address", "add", "203.0.113.10/32", "dev", "lo")
@@ -74,7 +75,10 @@ def scenario(example, velvetd, babel, velvetctl):
 
             for node in "abc":
                 config = runtime / "configs" / f"{node}.json"
-                execute(node, velvetctl, "resolve", "--config", config)
+                resolved = json.loads(execute(node, velvetctl, "resolve", "--config", config))
+                assert resolved["api_version"] == "velvet.io/v1alpha3"
+                assert resolved["vfp_address"] == configs[node]["node"]["vfp_address"]
+                assert resolved["vfp_interface"] == "vv-vfp"
                 logs[node] = (runtime / f"{node}.log").open("w+")
                 processes[node] = subprocess.Popen(
                     ["ip", "netns", "exec", namespaces[node], str(velvetd),
@@ -117,7 +121,7 @@ def scenario(example, velvetd, babel, velvetctl):
                 rules = json.loads(ip(node, "-j", "-details", "rule", "show"))
                 if not any((rule.get("dst") == "10.100.20.0/24" or
                             (rule.get("dst") == "10.100.20.0" and rule.get("dstlen") == 24))
-                           and str(rule.get("table")) == "20000"
+                           and rule["priority"] == 20010 and str(rule.get("table")) == "20000"
                            and str(rule.get("protocol")) == "201" for rule in rules):
                     raise RuntimeError(f"{example}: missing managed return selector at {node}: {rules}")
                 if example == "static_minimal" and json.loads(ip(node, "-j", "route", "show", "table", "all", "proto", "203")):

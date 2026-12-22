@@ -112,9 +112,9 @@ const VelvetConfig = (() => {
   }
   async function createNode(name, shared) {
     const key = await keyPair();
-    const fabric = {psk: shared?.psk || randomKey(), loopback_prefix_v6: shared?.loopback_prefix_v6 || 'fd78:abcd::/48'};
-    for (const k of ['loopback_prefix_v4', 'link_prefix_v4', 'link_prefix_v6', 'vfp_port']) if (shared && own(shared, k)) fabric[k] = shared[k];
-    return {api_version: 'velvet.io/v1alpha2', kind: 'NodeSpec', fabric,
+    const fabric = {psk: shared?.psk || randomKey(), vfp_prefix: shared?.vfp_prefix || 'fd78:abcd::/48'};
+    for (const k of ['prefixes', 'link_prefix_v4', 'link_prefix_v6', 'vfp_port']) if (shared && own(shared, k)) fabric[k] = clone(shared[k]);
+    return {api_version: 'velvet.io/v1alpha3', kind: 'NodeSpec', fabric,
       node: {uid: {name, uuid: uuid()}, private_key: key.privateKey}, peers: []};
   }
   function effectivePorts(spec, peer) { return peer.listen_ports ?? 0; }
@@ -132,7 +132,7 @@ const VelvetConfig = (() => {
     const nodes = await Promise.all(['a', 'b', 'c'].map(name => createNode(name, {psk})));
     nodes.forEach((s, i) => {
       s.fabric.routing_table_id = 20000;
-      s.node.loopback_address_v6 = `fd78:abcd::${i + 1}`;
+      s.node.vfp_address = `fd78:abcd::${i + 1}`;
       s.domains = {internet: {source_table_id: 20001, source_prefixes: ['10.100.20.0/24']}};
       if (dynamic) s.babel = {enabled: true, executable: '/usr/local/bin/babel-rs'};
     });
@@ -159,9 +159,9 @@ const VelvetConfig = (() => {
   const domain = {source_table_id: T.number, source_prefixes: [T.string], static_routes: routes, announcements: [route]};
   const schema = {
     api_version: T.string, kind: T.string,
-    fabric: {psk: T.string, loopback_prefix_v6: T.string, loopback_prefix_v4: T.string, link_prefix_v4: T.string, link_prefix_v6: T.string,
+    fabric: {psk: T.string, vfp_prefix: T.string, prefixes: [T.string], link_prefix_v4: T.string, link_prefix_v6: T.string,
       vfp_port: T.number, routing_table_id: T.number, static_routes: routes},
-    node: {uid: {name: T.string, uuid: T.string}, private_key: T.string, loopback_address_v6: T.string, loopback_address_v4: T.string},
+    node: {uid: {name: T.string, uuid: T.string}, private_key: T.string, vfp_address: T.string},
     peers: [{name: T.string, public_key: T.string, endpoints: [T.string], listen_ports: listenPorts,
       link_addresses: [T.string], persistent_keepalive_seconds: T.number, interface_name: T.string}],
     babel: {enabled: T.bool, executable: T.string},
@@ -233,6 +233,8 @@ const VelvetConfig = (() => {
   }
   const contains = (p, a) => p && a && p.size === a.size && p.value >> BigInt(p.size - p.bits) === a.value >> BigInt(p.size - p.bits);
   const overlaps = (a, b) => contains(a, b) || contains(b, a);
+  const vfpUnicast = a => a && a.size === 128 && a.value > 1n &&
+    a.value >> 32n !== 0xffffn && a.value >> 120n !== 255n && a.value >> 118n !== 1018n;
   const label = (s, i) => s.node?.uid?.name || `node${i + 1}`;
   async function validate(specs) {
     const issues = [];
@@ -241,7 +243,7 @@ const VelvetConfig = (() => {
       try { return isKey(s.node?.private_key) ? await publicKey(s.node.private_key) : null; }
       catch { return null; }
     }));
-    const uuids = new Map(), pubOwners = new Map(), loopbacks = new Map();
+    const uuids = new Map(), pubOwners = new Map(), vfpAddresses = new Set();
     for (let n = 0; n < specs.length; n++) {
       const s = specs[n]; const structural = shape(s);
       if (structural.length) { structural.forEach(e => add(n, '', e)); continue; }
@@ -267,18 +269,25 @@ const VelvetConfig = (() => {
           if(v[0]===v[1] && v[0]===(s.fabric?.vfp_port ?? 58420)) error(p+'.listen_ports','不能占用 fabric.vfp_port');
         } else { number(v,p+'.listen_ports',0,65535,true); if(v===(s.fabric?.vfp_port ?? 58420)) error(p+'.listen_ports','不能占用 fabric.vfp_port'); }
       };
-      if (s.api_version !== 'velvet.io/v1alpha2') error('api_version', '必须为 velvet.io/v1alpha2');
+      if (s.api_version !== 'velvet.io/v1alpha3') error('api_version', '必须为 velvet.io/v1alpha3');
       if (s.kind !== 'NodeSpec') error('kind', '必须为 NodeSpec');
       const f = s.fabric || {}, node = s.node || {}, uid = node.uid || {}, peers = s.peers || [];
       key(f.psk, 'fabric.psk'); key(node.private_key, 'node.private_key');
-      const pool = cidr(f.loopback_prefix_v6, 'fabric.loopback_prefix_v6', 128, 128);
-      const pool4 = f.loopback_prefix_v4 ? cidr(f.loopback_prefix_v4, 'fabric.loopback_prefix_v4', 32, 32) : null;
+      const pool = cidr(f.vfp_prefix, 'fabric.vfp_prefix', 128, 128);
       const pools = {};
       for (const [field, family, bits] of [['link_prefix_v4',32,30], ['link_prefix_v6',128,126]])
         if (f[field]) pools[family] = cidr(f[field], 'fabric.' + field, family, bits);
-      if (pool4 && (overlaps(pool4, pools[32]) || ['0.0.0.0/8','127.0.0.0/8','169.254.0.0/16','224.0.0.0/3'].some(x => overlaps(pool4, prefix(x)))))
-        error('fabric.loopback_prefix_v4', '不能与链路地址池或保留地址段重叠');
-      const infrastructure = [pool, pool4, ...Object.values(pools)].filter(Boolean);
+      if (pool && (!vfpUnicast(pool) || overlaps(pool, pools[128])))
+        error('fabric.vfp_prefix', '请填写与 Link 分开的 IPv6 单播前缀');
+      const reserved = [pool, ...Object.values(pools)].filter(Boolean);
+      const infrastructure = [...reserved];
+      for (const raw of f.prefixes || []) {
+        const q = cidr(raw, 'fabric.prefixes');
+        if (!q) continue;
+        if (!q.bits || q.value >> 32n === 0xffffn || reserved.some(x => overlaps(q, x)))
+          error('fabric.prefixes', '请填写与 VFP、Link 分开的非默认前缀，IPv4 使用原生格式');
+        infrastructure.push(q);
+      }
       number(f.vfp_port, 'fabric.vfp_port', 1, 65535);
       const ft = f.routing_table_id ?? 20000; table(ft, 'fabric.routing_table_id');
       if (!/^[a-z0-9]{0,5}$/.test(uid.name || '')) error('node.uid.name', '最多 5 个小写字母或数字');
@@ -293,22 +302,12 @@ const VelvetConfig = (() => {
         if (pubOwners.has(pubs[n])) warn('node.private_key', '与另一节点使用同一密钥；这两个节点不能直接建立 WireGuard Link');
         pubOwners.set(pubs[n], n);
       } else if (isKey(node.private_key)) warn('node.private_key', '浏览器无法推导 X25519 公钥；请使用支持 X25519 的浏览器或在本机核验');
-      for (const family of [4, 6]) {
-        const key = 'loopback_address_v' + family;
-        if (!node[key]) continue;
-        const a = ip(node[key]);
-        if (family === 4) {
-          if (!a || a.size !== 32 || !contains(pool4, a) || (pool4.bits < 31 &&
-              (a.value === pool4.value || a.value === pool4.value + (1n << BigInt(32 - pool4.bits)) - 1n)))
-            error('node.' + key, '请填写 Loopback IPv4 地址池内的可用主机地址');
-        } else if (!a || a.size !== 128 || a.value === 0n || a.value >> 120n === 255n || a.value >> 118n === 1018n || !contains(pool, a)) {
-          error('node.' + key, '必须是 Fabric loopback 前缀内的非链路本地、非组播 IPv6 地址');
-        }
-        if (a) {
-          const k = a.size + ':' + a.value;
-          if (loopbacks.has(k)) error('node.' + key, '与另一节点的显式 loopback 地址重复');
-          loopbacks.set(k, n);
-        }
+      if (node.vfp_address) {
+        const a = ip(node.vfp_address);
+        if (!vfpUnicast(a) || !contains(pool, a))
+          error('node.vfp_address', '请填写 VFP 前缀内的非链路本地、非组播 IPv6 地址');
+        else if (vfpAddresses.has(a.value)) error('node.vfp_address', '与另一节点的显式 VFP 地址重复');
+        else vfpAddresses.add(a.value);
       }
       ports(s.dynamic_links || {}, 'dynamic_links');
       const names = new Set(), interfaces = new Set(), usedPorts = new Set();
@@ -342,6 +341,7 @@ const VelvetConfig = (() => {
         }
         if (name) {
           if (!/^[A-Za-z0-9_.-]{1,15}$/.test(name) || name === '.' || name === '..') error(path + '.interface_name', '接口名需要 1–15 个 ASCII 字母、数字、_、.、-');
+          if (name === 'vv-vfp' || name === 'vv-lo') error(path + '.interface_name', '此接口名已由 Velvet 保留');
           if (interfaces.has(name)) error(path + '.interface_name', '有效接口名重复'); interfaces.add(name);
         }
         const families = new Set();
@@ -413,7 +413,7 @@ const VelvetConfig = (() => {
           number(d.durable.soft_limit, 'dynamic_links.durable.soft_limit', 0, 128);
           number(d.durable.stable_seconds, 'dynamic_links.durable.stable_seconds', 1, 31536000);
         }
-        if (d.mode !== 'off' && !s.babel?.enabled) warn('dynamic_links', '动态建链需要已有的 loopback 路由；未启用 Babel 时请配置必要的静态路由');
+        if (d.mode !== 'off' && !s.babel?.enabled) warn('dynamic_links', '动态建链需要可达的 VFP 地址，未启用 Babel 时请配置静态路由');
       }
     }
     // Cross-node checks are warnings where NAT, external peers or local naming may explain differences.
@@ -424,8 +424,12 @@ const VelvetConfig = (() => {
         const remote = specs[r], path = `peers[${i}]`;
         if (shape(remote).length) return;
         const back = (remote.peers || []).filter(q => pubs[n] && q.public_key?.trim() === pubs[n]);
-        for (const k of ['psk','loopback_prefix_v6','loopback_prefix_v4','link_prefix_v4','link_prefix_v6','vfp_port']) {
+        for (const k of ['psk','vfp_prefix','prefixes','link_prefix_v4','link_prefix_v6','vfp_port']) {
           const a = s.fabric?.[k] ?? (k === 'vfp_port' ? 58420 : ''), b = remote.fabric?.[k] ?? (k === 'vfp_port' ? 58420 : '');
+          if (k === 'prefixes') {
+            if ([...a].sort().join() !== [...b].sort().join()) add(n, 'fabric.prefixes', `与 ${label(remote, r)} 的 Core 前缀集合不同`, true);
+            continue;
+          }
           if (a !== b) add(n, path, `与 ${label(remote, r)} 的 fabric.${k} 不一致`, k.startsWith('link_prefix'));
         }
         if (!back.length) add(n, path, `${label(remote, r)} 缺少指向本节点的静态 Peer`, true);
@@ -567,7 +571,7 @@ if (typeof document !== 'undefined') (() => {
     let h = `<section><div class="row"><h2>节点 ${esc(C.label(s,state.selected))}</h2>${action('删除节点', () => {
       if (!confirm('删除当前节点？其他节点中指向它的 Peer 和路由将保留，请自行检查。')) return;
       state.nodes.splice(state.selected,1); state.selected = Math.max(0,state.selected-1); render();
-    }, 'danger')}</div><p class="hint">* 必填；留空的可选字段不写入 JSON。api_version 固定为 velvet.io/v1alpha2，kind 为 NodeSpec。</p><div class="grid">`;
+    }, 'danger')}</div><p class="hint">* 必填；留空的可选字段不写入 JSON。api_version 固定为 velvet.io/v1alpha3，kind 为 NodeSpec。</p><div class="grid">`;
     h += field(n.uid,'name','节点名',{path:'node.uid.name',placeholder:'最多 5 个小写字母/数字'});
     h += field(n.uid,'uuid','UUID（可选）',{path:'node.uid.uuid',hint:'建议生成后保持不变；省略时由首次加载生成。'});
     h += field(n,'private_key','WireGuard 私钥',{required:true,secret:true,path:'node.private_key',wide:true});
@@ -580,22 +584,21 @@ if (typeof document !== 'undefined') (() => {
     })}${action('显示 / 隐藏密钥', () => {
       document.querySelectorAll('input[data-field]').forEach(e => { if (e.type === 'password') { e.type = 'text'; e.dataset.secret = 'yes'; } else if (e.dataset.secret) { e.type = 'password'; delete e.dataset.secret; } });
     })}</div><p class="hint">本节点公钥：<span id="public-key" class="mono">正在计算…</span></p><div class="grid">`;
-    h += field(n,'loopback_address_v6','Loopback IPv6 覆盖（可选）',{path:'node.loopback_address_v6',placeholder:'省略：由 UUID 和 Fabric 参数派生'});
-    h += field(n,'loopback_address_v4','Loopback IPv4 地址（可选）',{path:'node.loopback_address_v4',placeholder:'留空时不分配'});
+    h += field(n,'vfp_address','VFP IPv6 地址（可选）',{path:'node.vfp_address',placeholder:'省略：由 UUID 和 Fabric 参数派生'});
     h += '</div></section>';
     h += '<section><h2>Fabric</h2><div class="grid">';
     h += field(f,'psk','共享 PSK',{required:true,secret:true,path:'fabric.psk',wide:true});
-    h += field(f,'loopback_prefix_v6','Loopback IPv6 前缀',{required:true,path:'fabric.loopback_prefix_v6',placeholder:'fd78:abcd::/48'});
-    h += field(f,'loopback_prefix_v4','Loopback IPv4 地址池（可选）',{path:'fabric.loopback_prefix_v4',placeholder:'10.241.0.0/24'});
+    h += field(f,'vfp_prefix','VFP IPv6 前缀',{required:true,path:'fabric.vfp_prefix',placeholder:'fd78:abcd::/48'});
+    h += field(f,'prefixes','附加 Core 前缀（IPv4 / IPv6，每行一个）',{type:'list',path:'fabric.prefixes',wide:true,placeholder:'192.0.2.0/24\nfd65:200::/64'});
     h += field(f,'routing_table_id','Fabric 路由表 ID',{type:'number',path:'fabric.routing_table_id',placeholder:'默认 20000'});
     h += field(f,'link_prefix_v4','Link IPv4 地址池（可选）',{path:'fabric.link_prefix_v4',placeholder:'10.240.0.0/16'});
     h += field(f,'link_prefix_v6','Link IPv6 地址池（可选）',{path:'fabric.link_prefix_v6',placeholder:'fd77::/48'});
     h += field(f,'vfp_port','VFP 端口',{type:'number',path:'fabric.vfp_port',placeholder:'默认 58420'});
     h += `</div><div class="toolbar">${action('生成 PSK', () => { if (f.psk && !confirm('更换当前节点的 Fabric PSK？其他节点需使用相同 PSK。')) return; f.psk=C.randomKey(); render(); })}${action('将共享参数应用到全部节点', () => {
-      for (const target of state.nodes) for (const k of ['psk','loopback_prefix_v6','loopback_prefix_v4','link_prefix_v4','link_prefix_v6','vfp_port']) {
-        if (Object.hasOwn(f,k)) target.fabric[k]=f[k]; else delete target.fabric[k];
+      for (const target of state.nodes) for (const k of ['psk','vfp_prefix','prefixes','link_prefix_v4','link_prefix_v6','vfp_port']) {
+        if (Object.hasOwn(f,k)) target.fabric[k]=C.clone(f[k]); else delete target.fabric[k];
       }
-      notice('已同步 PSK、Loopback/Link 前缀和 VFP 端口；各节点路由与表 ID 独立保留。'); render();
+      notice('已同步 PSK、VFP、Core 和 Link 前缀及 VFP 端口。保留各节点路由与表 ID。'); render();
     })}</div></section>`;
     h += '<section><h2>静态 Links / Peers</h2><p class="hint">每个 Peer 对应独立 WG 接口。endpoints 可留空等待对端发起；静态 Link 的两端都需要 Peer 配置。</p>';
     if (state.nodes.length > 1) {
@@ -632,8 +635,8 @@ if (typeof document !== 'undefined') (() => {
       if (v === '') delete s.babel; else s.babel={...s.babel,enabled:v==='true'}; render();
     },{path:'babel.enabled',choices:[['','未配置：仅静态路由'],['false','显式禁用 Babel'],['true','启用 Babel 动态路由']]});
     if (s.babel) h += field(s.babel,'executable','目标节点 Babel 程序路径（可选）',{path:'babel.executable',placeholder:'省略：从目标节点 PATH 查找'});
-    h += '</div><h3>Fabric 静态路由</h3><p class="hint">仅配置基础设施地址池内的远端 Loopback 或 Link 路径。业务出口与 Access 回程在所属 Domain 中配置。</p>'+routeEditor(f,'fabric');
-    h += '</section><section><h2>Domains</h2><p class="hint">按源前缀选择业务路由。每个参与转发的节点应配置完整源集合，同一地址族的第一项是 canonical source。出口在所属 Domain 中声明目的前缀，如 0.0.0.0/0。</p>';
+    h += '</div><h3>Fabric 静态路由</h3><p class="hint">填写 VFP、Link 或附加 Core 前缀范围内的远端路径。启用 Babel 后，vv-vfp 和 vv-lo 上的主机地址自动参与公告。</p>'+routeEditor(f,'fabric');
+    h += '</section><section><h2>Domains</h2><p class="hint">每个 Domain 继承共享路由，并有独立的业务路由。各参与节点按相同顺序填写完整源前缀，每个地址族的首项代表该组来源。</p>';
     for (const [name,d] of Object.entries(s.domains || {})) {
       const path='domains.'+name;
       h += `<div class="item"><div class="row"><h3>${esc(name)}</h3>${action('删除 Domain', () => { delete s.domains[name]; render(); },'danger')}</div><div class="grid">`;
@@ -650,7 +653,7 @@ if (typeof document !== 'undefined') (() => {
           x.domains[name].source_prefixes=C.clone(d.source_prefixes || []);
         }
         notice('已复制 Domain 源集合；目标节点现有的路由、声明和表 ID 保留。新 Domain 使用当前表 ID，请检查冲突。'); render();
-      }) + '</div><h3>本地 Access / 出口声明</h3>' + routeEditor(d,path,true) + '<h3 style="margin-top:16px">静态出口 / 回程路由</h3>' + routeEditor(d,path) + '</div>';
+      }) + '</div><h3>本地回程及业务公告</h3>' + routeEditor(d,path,true) + '<h3 style="margin-top:16px">静态业务及回程路由</h3>' + routeEditor(d,path) + '</div>';
     }
     h += action('添加 Domain', () => {
       s.domains ??= {}; let name='internet', i=2; while (Object.hasOwn(s.domains,name)) name='domain'+i++;
@@ -785,7 +788,7 @@ if (typeof document !== 'undefined') (() => {
   run(async () => {
     try { state.nodes=[await C.createNode('a')]; }
     catch {
-      state.nodes=[{api_version:'velvet.io/v1alpha2',kind:'NodeSpec',fabric:{psk:'',loopback_prefix_v6:'fd78:abcd::/48'},node:{uid:{name:'a'},private_key:''},peers:[]}];
+      state.nodes=[{api_version:'velvet.io/v1alpha3',kind:'NodeSpec',fabric:{psk:'',vfp_prefix:'fd78:abcd::/48'},node:{uid:{name:'a'},private_key:''},peers:[]}];
       notice('浏览器不支持本地 X25519 密钥生成。仍可导入/填写配置；自动生成密钥请使用支持 X25519 的新版浏览器。');
     }
     render();

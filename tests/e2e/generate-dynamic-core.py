@@ -119,11 +119,11 @@ for node, metadata in NODES.items():
         for name, domain in DOMAINS.items() if node in members[name]
     }
     value = {
-        "api_version": "velvet.io/v1alpha2",
+        "api_version": "velvet.io/v1alpha3",
         "kind": "NodeSpec",
         "fabric": {
             "psk": fabric_psk,
-            "loopback_prefix_v6": "fd78:abcd::/48",
+            "vfp_prefix": "fd78:abcd::/48",
             "routing_table_id": 20000,
         },
         "node": {
@@ -132,7 +132,7 @@ for node, metadata in NODES.items():
                 "uuid": f"20000000-0000-4000-8000-{metadata['index']:012d}",
             },
             "private_key": private_keys[node],
-            "loopback_address_v6": f"fd78:abcd::{metadata['index']}",
+            "vfp_address": f"fd78:abcd::{metadata['index']}",
         },
         "peers": peers,
         "babel": {"enabled": True, "executable": BABEL_RS},

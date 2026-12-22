@@ -96,7 +96,7 @@ Babel commit in `tests/babel-revision`. The network namespace and systemd CI job
 run `scripts/build-local.py --babel-source pinned` to build the same static musl
 Babel used in local bundles. VM wrappers default to the native musl target
 and that same commit. `VELVET_BABEL_SOURCE=working-tree` explicitly tests paired development
-changes. Fabric 0.8.3 tests against Babel 0.8.4, including its independent
+changes. Fabric 0.9.0 tests against Babel 0.8.5, including its independent
 protocol policies, export filters, FIB recovery configuration and status API.
 `manager_test.go` covers the structured `[[interfaces]]`/`match` configuration, static names and dynamic
 interface patterns, explicit wired policy, top-level shutdown budget, origins
@@ -120,17 +120,20 @@ delivery, node loopbacks and route/rule ownership. Run it with
 `tests/e2e/run-on-vm.sh examples`.
 
 The static Core and dynamic suites declare Access returns and exits under
-their owning Domain. Ordinary returns use the shared Fabric table and only the
-owning source view; exits use that Domain's canonical source. No external
-return-selection rules are installed: Velvet owns source and destination
-selectors, while managed Babel owns dynamic routes.
+their owning Domain. Ordinary returns use the shared Fabric table and every
+loaded same-family source view. Exits use their Domain's canonical source.
+Velvet owns source and destination selectors, while managed Babel owns
+dynamic routes. Access fixtures supply early local delivery rules.
 
 `tests/e2e/run-on-vm.sh domains-static` and `domains` run the five-node restricted
 Domain fixture. p1 takes a three-hop member path although a two-hop path through
 a nonmember exists; p2 uses the short path. Independent dual-stack clients
 exercise native and pre-SNAT fwmark Access through the same default exit.
-The tests inspect both directions and reject foreign returns in each source
-view. The Babel variant removes a Domain on the only p1 transit path, verifies
+The tests check bidirectional traffic across Domains, shared return routes,
+nonmember exclusion and fail-closed behavior when local delivery is absent.
+The Babel variant also checks redistribution on `vv-lo`, dual-stack anycast,
+withdrawal and recovery after interface recreation. It removes a Domain on
+the only p1 transit path, verifies
 finite-route withdrawal and no-path termination while p2 remains usable (Babel
 unreachable withdrawal holds may remain), then restores
 it and checks recovery. All namespaces and daemon state are test-owned.

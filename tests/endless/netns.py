@@ -276,10 +276,10 @@ class Runner:
             peers.append({'name': 'bootstrap', 'public_key': self.pubs[bootstrap],
                 'listen_ports': 51000 + node, 'endpoints': self.bootstrap_endpoints(node, bootstrap),
                 'interface_name': f'vl-boot-{bootstrap:02d}', 'persistent_keepalive_seconds': 1})
-        spec = {'api_version': 'velvet.io/v1alpha2', 'kind': 'NodeSpec',
-            'fabric': {'psk': self.psk, 'loopback_prefix_v6': 'fd78:e2ee::/48', 'routing_table_id': 20000},
+        spec = {'api_version': 'velvet.io/v1alpha3', 'kind': 'NodeSpec',
+            'fabric': {'psk': self.psk, 'vfp_prefix': 'fd78:e2ee::/48', 'routing_table_id': 20000},
             'node': {'uid': {'name': f'n{node}', 'uuid': self.uids[node]},
-                     'private_key': self.keys[node], 'loopback_address_v6': address(node)},
+                     'private_key': self.keys[node], 'vfp_address': address(node)},
             'peers': peers, 'babel': {'enabled': True, 'executable': str(self.args.babel.resolve())},
             'dynamic_links': {'mode': self.topology.modes[node], 'allow_candidate_prefixes': [
                 underlay_prefix(family) for family in

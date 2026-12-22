@@ -21,8 +21,8 @@ The current release provides:
 - static WireGuard Links whose peer public keys and endpoint candidates are
   configured on both endpoints;
 - link-local discovery and version-1 VFP sessions between adjacent nodes;
-- deterministic IPv6 and optional fixed IPv4 node loopbacks, negotiated IPv4/IPv6 Link
-  addresses;
+- a dedicated IPv6 VFP address and negotiated IPv4/IPv6 Link addresses;
+- optional redistribution of externally managed IPv4 and IPv6 service addresses;
 - idempotent reconciliation of Velvet-owned interfaces, routes, and policy
   rules;
 - static Core routes and source-selected Domain routing tables;
@@ -128,11 +128,11 @@ A minimal NodeSpec for node `a` is:
 
 ```json
 {
-  "api_version": "velvet.io/v1alpha2",
+  "api_version": "velvet.io/v1alpha3",
   "kind": "NodeSpec",
   "fabric": {
     "psk": "<base64-32-byte-fabric-psk>",
-    "loopback_prefix_v6": "fd78:1234:5678::/48"
+    "vfp_prefix": "fd78:1234:5678::/48"
   },
   "node": {
     "uid": {"name": "a"},
@@ -149,7 +149,7 @@ A minimal NodeSpec for node `a` is:
 }
 ```
 
-Node `b` uses the same Fabric PSK and loopback prefix, its own private key,
+Node `b` uses the same Fabric PSK and VFP prefix, its own private key,
 node `a`'s public key, local listen port `51002`, and an endpoint for node `a`
 on port `51001`. Peer names are local readable aliases; the remote persistent
 UUID is learned through VFP and is never configured.
@@ -195,29 +195,43 @@ Additional peer fields are optional:
 }
 ```
 
-Velvet derives one node-owned IPv6 `/128` on `vv-loop` from
-`fabric.loopback_prefix_v6`. For every Link it also derives a stable local IPv6
+Velvet derives one node-owned IPv6 `/128` on `vv-vfp` from
+`fabric.vfp_prefix`. For every Link it also derives a stable local IPv6
 link-local control address from the node UUID, effective interface name, and
 Fabric PSK. It assigns that address to the dedicated WireGuard interface,
 discovers the actual remote address using link-local UDP multicast, and runs
 VFP over TCP port 58420. The lower discovered IPv6 address initiates TCP;
 neither endpoint configures or predicts the remote control address.
 
-For a stable internal IPv4 address, set the same `fabric.loopback_prefix_v4`
-(e.g. `10.241.0.0/24`) on every node. Set `node.loopback_address_v4`
-(e.g. `10.241.0.1`, without a mask) only on nodes that need an address.
-Velvet adds that address to `vv-loop` and originates its `/32` through Babel.
-With static routing, use `fabric.static_routes` for remote destinations.
-Nodes without an address can still route the pool. No IPv4 address is derived
-from the UUID, and neither IPv4 Link addresses nor a change to VFP are needed.
-Use unique unicast hosts outside the Link and Domain source pools. For prefixes
-shorter than `/31`, the network and broadcast addresses are unavailable.
+Reserve the required IPv6 `fabric.vfp_prefix` for node discovery. The optional
+`node.vfp_address` overrides the derived address with a unique IPv6 host in
+that prefix. Extra addresses on `vv-vfp` are removed during reconciliation.
 
-For a locally initiated connection that needs the node's IPv4 address as
-its source, bind that address in the application (for example,
-`ping -I 10.241.0.1 10.241.0.2`). Static Fabric routes to this pool prefer
-the local loopback. On Babel-learned paths Linux may pick an underlay
-address when the application leaves the source unspecified.
+For additional Core destinations, configure `fabric.prefixes` on each routing
+node, for example `["10.250.0.0/24", "fd80:abcd::/64"]`. Use canonical non-default
+networks disjoint from VFP, Link pools and Domain sources. Registering a range
+permits routes within it. It neither assigns an address nor advertises the
+whole range. VFP and configured Link pools already participate.
+
+The deployment layer or a service can create a separate dummy and manage
+its addresses independently of `velvetd`. For example, on one node:
+
+```sh
+sudo ip link add vv-lo type dummy
+sudo ip link set vv-lo up
+sudo ip address add 10.250.0.1/32 dev vv-lo noprefixroute
+sudo ip address add fd80:abcd::1/128 dev vv-lo noprefixroute
+```
+
+Managed Babel redistributes usable addresses on `vv-vfp` and `vv-lo` as
+individual host routes, subject to prefix policy. Neither interface forms
+adjacencies. Services may use Core ranges or loaded Domain source ranges.
+For anycast, assign the same host address on multiple nodes and remove it
+locally when a service fails. Taking the interface down or deleting it
+withdraws its addresses. With Babel disabled, configure static paths to
+remote hosts. Use an explicit source for connections requiring a service
+address, for example `ping -I 10.250.0.1 10.250.0.2`. Linux may otherwise choose
+an underlay address on either static or learned routes.
 
 UDP ports have three modes: `listen_ports: 0` lets the system choose
 (the default), `listen_ports: 42000` fixes one port, and
@@ -249,7 +263,7 @@ not require numbered Link addresses.
 
 Numbered Link addresses and the node loopback use `noprefixroute`. Linux
 retains local delivery for these addresses, and Velvet installs the explicit
-adjacent routes in its Fabric table. The per-Link `fe80::/64` kernel route
+adjacent routes in the shared and applicable Domain tables. The per-Link `fe80::/64` kernel route
 supports scoped IPv6 discovery and control traffic on that WireGuard device.
 
 `link_addresses` contains Link network prefixes, not endpoint host addresses.
@@ -259,7 +273,7 @@ inside it, and replaces only that address family's derived prefix.
 
 Velvet also derives the local interface name, IPv6 node loopback, and
 the actual WireGuard per-Link PSK. Explicit optional values replace only their
-matching defaults. `fabric.vfp_port` and `node.loopback_address_v6` are optional
+matching defaults. `fabric.vfp_port` and `node.vfp_address` are optional
 overrides. Endpoint candidates are tried in order. If a name cannot be resolved,
 Velvet tries the next candidate during the same reconciliation. DNS has a shared
 five-second budget per Link and literal addresses remain usable after it expires.
@@ -295,16 +309,21 @@ not grant ownership of unrelated kernel objects.
 
 ## Core routing
 
-NodeSpec uses `velvet.io/v1alpha2`. The parser accepts only the current schema;
+NodeSpec uses `velvet.io/v1alpha3`. The parser accepts only the current schema;
 unknown and historical fields are rejected rather than silently interpreted.
-Regenerate old NodeSpecs or convert them separately: rename `routes` to
-`static_routes` and Domain `table_id` to `source_table_id`, move Access return
-announcements into their owning Domain, and set `listen_ports` on each Peer
-or under `dynamic_links`. There are no node-level port defaults.
+For an upgrade from v1alpha2, set the new version, rename
+`fabric.loopback_prefix_v6` to `fabric.vfp_prefix` and `node.loopback_address_v6`
+to `node.vfp_address`. Move any IPv4 range into `fabric.prefixes` and move the
+address out of the NodeSpec onto `vv-lo`. Preserve the UUID to retain the derived
+VFP address and let Fabric clean up the old owned `vv-loop`. Before upgrading,
+provide early local Access delivery as described below and update Babel to
+the compatible revision. `velvetctl resolve` reports `vfp_address` and
+`vfp_interface`.
+
 `fabric.routing_table_id` defaults to `20000` and is the node's shared table
 for infrastructure and admitted ordinary Access return routes.
 `fabric.static_routes` accepts infrastructure destinations within the configured
-Loopback/Link pools, grouped by the locally named next-hop Peer:
+VFP, Link and additional Core ranges, grouped by the locally named next-hop Peer:
 
 ```json
 {
@@ -336,46 +355,60 @@ Exit announcements may overlap, including default routes in several Domains.
 }
 ```
 
-`source_table_id` is the stable Access-to-Core lookup interface. All source
-prefixes install `from` rules to this table; NAT Access may enter the same table
-using its own fwmark rule. Table IDs are local identifiers, independent of rule
-priorities: shared destination selectors use priority 20000 and Domain source
-selectors use 20001. The first prefix per address family is the canonical Babel
-source; other same-family prefixes are local aliases using the same table and
-exit paths. Every node must choose the same canonical prefix for that Domain.
+Policy selectors apply to both address families. The numbers below are
+priorities, independent of the chosen table IDs.
 
-A destination equal to or contained in a Domain source prefix is an Access return
-route; other destinations are business exits. Both `static_routes` and
-`announcements` use this classification. A static return is installed in the
-shared Fabric table and its owning Domain view. A static exit goes only to that
-Domain's source table. Static routes are not automatically redistributed.
+| Priority | Selector | Lookup |
+| --- | --- | --- |
+| 0 | Local host addresses | Kernel local delivery |
+| 10000 | Destination in a local Access pool | Access or host delivery rules supplied separately |
+| Before 20000 | Optional managed mark | Host selects the Domain table before NAT |
+| 20000 | `from` each Domain source prefix | That Domain's `source_table_id` |
+| 20010 | `to` each infrastructure or loaded Domain source prefix | Shared `fabric.routing_table_id` |
 
-An announcement declares existing local delivery outside Core. Local Access
-announcements are ordinary Babel origins; exits are source-specific origins
-using the canonical source per family. Both belong in the Domain, including
-local Access prefixes. There is no `fabric.announcements`: node Loopback and
-negotiated Link origins are automatic. Local delivery is represented with throw
-routes; Access interfaces, LAN delivery, NAT and firewall rules remain managed
-by Access or the host.
+Fabric owns the last two sets of rules. Unrelated traffic retains its host
+policy. All sources of one family within a Domain share the first prefix
+as the canonical Babel source and use the same table. Keep that ordering
+consistent across nodes.
 
-Babel candidate admission allows ordinary infrastructure routes and ordinary
-returns contained in locally configured Domain source prefixes. Source-specific
-candidates must match a configured canonical source. Ordinary routes outside
-these scopes, including ordinary default routes, are rejected. Each source view
-inherits only infrastructure and its own Domain's returns; sharing a node or the
-Fabric table does not import another Domain's business routes. Domain changes
-reevaluate existing candidates and remove revoked finite projections. Babel may
-retain unreachable withdrawal holds until their protocol lifetime expires.
-Fabric explicitly generates `policy.import`, `policy.announce`, and independent
-`export.views[].filter` rules using source/destination prefix matches. Changing
-a table's contents does not implicitly change protocol participation. No VFP or Babel
-wire extensions are involved, and cross-Plan route importing is not provided.
+A destination within the declaring Domain's source ranges is an ordinary
+Access return. Other destinations are business routes. This classification
+applies to `static_routes` and `announcements`. Static routes stay local.
+Announcements publish local Access returns and source-specific business
+routes through Babel. Negotiated Link origins are automatic.
 
-Velvet owns the Linux selectors (`manage_rules = false` in managed Babel), while
-Babel still selects and installs dynamic routes. Permanent low-priority unreachable
-routes cover managed return prefixes and each source table's default. Valid
-static or Babel paths win; losing a remote path cannot fall through to the host's
-main/default route. Unmanaged host traffic retains the host's existing policy.
+The shared table contains infrastructure and ordinary returns admitted by
+the Domains loaded on this node. Each Domain table includes all those
+same-family paths, including other loaded Domains' returns, directly connected
+Link routes and neighbor fallbacks. It also carries its own business routes.
+A source-specific path wins over an ordinary path to the same destination in
+Babel's selection for that source view. Explicit Domain static routes take
+precedence over inherited static routes at equal prefixes. A node outside a
+Domain does not admit its returns. Use firewall policy for isolation where
+Domains share nodes.
+
+Provide local Access delivery before either Fabric selector, for example a
+destination rule at priority 10000 to an Access table or to `main` with
+`suppress_prefixlength 0` for a connected LAN. Local Access announcements
+create no `throw`. Persistent aggregate `unreachable` routes guard shared
+prefixes in every applicable table. A missing local or remote route therefore
+cannot use a less-specific Internet exit. Domain tables also have a default
+unreachable guard.
+
+Local business announcements retain a Domain `throw` so later host rules can
+deliver traffic to an exit. If a local business destination overlaps a shared
+range, provide explicit delivery for the affected traffic before the shared
+lookup, for example a rule matching the source and destination at priority
+20005. A marked ingress with an earlier terminal rule needs local delivery
+before that terminal rule. Fabric does not install host exit or NAT policy.
+
+Managed Babel uses `policy.import` and `policy.announce` to limit ordinary
+routes to infrastructure and loaded Domain sources, and source-specific
+routes to canonical sources. Independent `export.views[].filter` rules
+project accepted routes into each table. Membership changes remove revoked
+finite paths, although Babel may retain unreachable withdrawal holds.
+Fabric owns policy rules (`manage_rules = false`). Babel selects and installs
+its dynamic paths without changing the VFP or Babel wire format.
 
 ## Host firewall and forwarding
 
@@ -450,7 +483,7 @@ The `babel` section is optional. When present, `enabled` is required and
 ```
 
 When enabled, `velvetd` generates and validates a strict `babel-rs`
-configuration and automatically originates the node loopback. It attaches to
+configuration with address redistribution on both dummy interfaces. It attaches to
 one independent Babel daemon and synchronizes configuration as Links change.
 Fabric stopping or losing its control connection does not stop Babel. The
 packaged systemd units restart each daemon independently; direct invocation
@@ -476,8 +509,8 @@ by interface name. Each Link retains its own subnet routes. Removing the chosen
 Link or revoking its adjacency lets another committed Link take over; control
 session loss alone preserves the choice.
 
-Fabric uses the import, announcement and per-view filters introduced in
-Babel 0.8.1. CI and the VM wrappers build Babel 0.8.4 at the exact commit in
+Fabric uses interface address redistribution introduced in Babel 0.8.5.
+CI and the VM wrappers build Babel 0.8.5 at the exact commit in
 [`tests/babel-revision`](tests/babel-revision). This build supports failover
 between exits advertising the same prefix, sequence recovery after a crash,
 and bounded file logging when Fabric launches Babel directly.

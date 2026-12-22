@@ -432,7 +432,7 @@ def audit(topology, observations):
             forwarding[node][key] = hops.pop()
         for route in observation['main']:
             if route.get('type', 'unicast') == 'unicast' and network(route['dst']) in known:
-                if network(route['dst']) == prefix(node) and route.get('dev') == 'vv-loop' and route.get('protocol') == 'kernel':
+                if network(route['dst']) == prefix(node) and route.get('dev') == 'vv-vfp' and route.get('protocol') == 'kernel':
                     continue
                 raise NotConverged(f'node {node}: overlay route leaked to main table')
         for peer in required:

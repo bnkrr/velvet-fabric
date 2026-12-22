@@ -42,10 +42,10 @@ class Network:
     members = {"p1": set("abed"), "p2": set("acd")}
     sources = {
         "p1": ["10.100.1.0/24", "10.100.3.0/24", "fd10:100:1::/64", "fd10:100:3::/64"],
-        "p2": ["10.100.2.0/24", "fd10:100:2::/64"],
+        "p2": ["10.100.2.0/24", "fd10:100:2::/64", "10.100.4.0/24", "fd10:100:4::/64"],
     }
     tables = {"p1": 20001, "p2": 20002}
-    loopbacks = {"a": "10.250.0.1", "d": "10.250.0.4"}
+    services = {"a": "10.250.0.1", "d": "10.250.0.4"}
 
     def __init__(self, args):
         self.args = args
@@ -107,7 +107,7 @@ class Network:
         raise AssertionError("disconnected test Domain")
 
     def create(self):
-        for node in self.nodes + "123s":
+        for node in self.nodes + "1234s":
             self.create_ns(node)
         run("ip", "link", "add", self.bridge, "type", "bridge")
         self.links.append(self.bridge)
@@ -121,13 +121,16 @@ class Network:
             run("ip", "link", "set", inner, "netns", self.ns(node), "name", "underlay0")
             self.address(node, "underlay0", f"192.0.2.{index}/24")
             self.ip(node, "link", "set", "underlay0", "up")
-        for client, subnet in (("1", "10.100.1"), ("2", "10.100.2"), ("3", "10.200.3")):
-            self.veth("a", client, "access" + client, "client0")
+        for client, subnet in (("1", "10.100.1"), ("2", "10.100.2"), ("3", "10.200.3"), ("4", "10.100.4")):
+            gateway = "d" if client == "4" else "a"
+            self.veth(gateway, client, "access" + client, "client0")
             v6 = ("fd20:200:3" if client == "3" else "fd10:100:" + client)
-            self.address("a", "access" + client, subnet + ".1/24")
+            self.address(gateway, "access" + client, subnet + ".1/24")
             self.address(client, "client0", subnet + ".2/24")
-            self.address("a", "access" + client, v6 + "::1/64")
+            self.address(gateway, "access" + client, v6 + "::1/64")
             self.address(client, "client0", v6 + "::2/64")
+            for network in (subnet + ".0/24", v6 + "::/64"):
+                self.ip(gateway, "-6" if ":" in network else "-4", "rule", "add", "priority", "10000", "to", network, "lookup", "main", "suppress_prefixlength", "0")
             self.ip(client, "route", "add", "default", "via", subnet + ".1")
             self.ip(client, "-6", "route", "add", "default", "via", v6 + "::1")
         self.veth("d", "s", "service0", "server0")
@@ -147,7 +150,8 @@ class Network:
 }
 """)
         for family in ("-4", "-6"):
-            self.ip("a", family, "rule", "add", "priority", "19999", "fwmark", "20001", "lookup", "20001")
+            self.ip("a", family, "rule", "add", "priority", "19998", "fwmark", "20001", "lookup", "20001")
+            self.ip("a", family, "rule", "add", "priority", "19999", "fwmark", "20001", "unreachable")
         psk = run("wg", "genpsk").stdout.strip()
         private = {n: run("wg", "genkey").stdout.strip() for n in self.nodes}
         public = {n: run("wg", "pubkey", input=private[n] + "\n").stdout.strip() for n in self.nodes}
@@ -162,14 +166,18 @@ class Network:
                 self.state_paths.append(path)
             peers = [b if a == node else a for a, b in self.edges if node in (a, b)]
             spec = {
-                "api_version": "velvet.io/v1alpha2", "kind": "NodeSpec",
-                "fabric": {"psk": psk, "loopback_prefix_v6": "fd78:5151::/48", "loopback_prefix_v4": "10.250.0.0/24"},
-                "node": {"uid": {"name": node, "uuid": self.uuids[node]}, "private_key": private[node], "loopback_address_v6": f"fd78:5151::{index}"},
+                "api_version": "velvet.io/v1alpha3", "kind": "NodeSpec",
+                "fabric": {"psk": psk, "vfp_prefix": "fd78:5151::/48", "prefixes": ["10.250.0.0/24", "fd80:5151::/64"]},
+                "node": {"uid": {"name": node, "uuid": self.uuids[node]}, "private_key": private[node], "vfp_address": f"fd78:5151::{index}"},
                 "peers": [{"name": p, "public_key": public[p], "endpoints": [f"192.0.2.{self.nodes.index(p)+1}:{ports[p,node]}"], "listen_ports": ports[node,p], "interface_name": f"vl-{node}-{p}"} for p in peers],
                 "domains": {},
             }
-            if node in self.loopbacks:
-                spec["node"]["loopback_address_v4"] = self.loopbacks[node]
+            if node in self.services:
+                self.ip(node, "link", "add", "vv-lo", "type", "dummy")
+                self.ip(node, "link", "set", "vv-lo", "up")
+                self.ip(node, "address", "add", self.services[node] + "/32", "dev", "vv-lo", "noprefixroute")
+                self.ip(node, "link", "add", "vv-loop", "type", "dummy")
+                self.ip(node, "link", "set", "vv-loop", "alias", "velvet:loopback:" + self.uuids[node])
             if self.args.mode == "babel":
                 spec["babel"] = {"enabled": True, "executable": str(self.args.babel)}
             else:
@@ -177,22 +185,28 @@ class Network:
                     if remote != node:
                         peer = self.path(node, remote, set(self.nodes))
                         spec["fabric"].setdefault("static_routes", {}).setdefault(peer, []).append(f"fd78:5151::{self.nodes.index(remote)+1}/128")
-                        if remote in self.loopbacks:
-                            spec["fabric"]["static_routes"][peer].append(self.loopbacks[remote] + "/32")
+                        if remote in self.services:
+                            spec["fabric"]["static_routes"][peer].append(self.services[remote] + "/32")
             for plan, members in self.members.items():
                 if node not in members:
                     continue
                 domain = {"source_table_id": self.tables[plan], "source_prefixes": self.sources[plan], "announcements": []}
-                if node == "a":
-                    domain["announcements"] += self.sources[plan]
-                if node == "d":
-                    domain["announcements"] += ["0.0.0.0/0", "::/0"]
-                if self.args.mode == "static":
-                    for target, prefixes in (("a", self.sources[plan]), ("d", ["0.0.0.0/0", "::/0"])):
-                        if target != node:
-                            peer = self.path(node, target, members)
-                            domain.setdefault("static_routes", {}).setdefault(peer, []).extend(prefixes)
+                targets = {"a": self.sources[plan], "d": ["0.0.0.0/0", "::/0"]}
+                if plan == "p2":
+                    targets["a"] = self.sources[plan][:2]
+                    targets["d"] += self.sources[plan][2:]
+                for target, prefixes in targets.items():
+                    if target == node:
+                        domain["announcements"].extend(prefixes)
+                    elif self.args.mode == "static":
+                        peer = self.path(node, target, members)
+                        domain.setdefault("static_routes", {}).setdefault(peer, []).extend(prefixes)
                 spec["domains"][plan] = domain
+            if node == "b":
+                # Reconcile selectors left by the previous Fabric version.
+                for family, network in (("-4", "10.100.1.0/24"), ("-6", "fd10:100:1::/64")):
+                    self.ip(node, family, "rule", "add", "priority", "20000", "to", network, "lookup", "20000", "protocol", "201")
+                    self.ip(node, family, "rule", "add", "priority", "20001", "from", network, "lookup", "20001", "protocol", "201")
             self.configs[node] = spec
             self.write(node, spec)
             log = (self.root / f"{node}.log").open("w")
@@ -220,18 +234,26 @@ class Network:
                 wait_for(lambda: self.probe(client, family), f"client {client}/IPv{family}: no bidirectional delivery")
         protocol = 203 if self.args.mode == "babel" else 201
         for node in self.nodes:
-            result = self.ip(node, "-j", "-4", "addr", "show", "dev", "vv-loop")
+            assert self.ip(node, "link", "show", "vv-loop", check=False).returncode != 0
+            assert not self.ip(node, "-o", "-4", "addr", "show", "dev", "vv-vfp").stdout
+            if node not in self.services:
+                assert self.ip(node, "link", "show", "vv-lo", check=False).returncode != 0
+                continue
+            result = self.ip(node, "-j", "-4", "addr", "show", "dev", "vv-lo")
             got = [(addr["local"], addr["prefixlen"]) for dev in json.loads(result.stdout) for addr in dev["addr_info"]]
-            assert got == ([(self.loopbacks[node], 32)] if node in self.loopbacks else []), (node, got)
-        target = self.loopbacks["d"]
+            assert got == [(self.services[node], 32)], (node, got)
+        target = self.services["d"]
         for table in (20000, 20001, 20002):
             wait_for(lambda: any(r.get("dst") == target for r in self.routes("a", 4, table, protocol)),
-                     f"missing remote IPv4 Loopback in table {table}")
+                     f"missing remote IPv4 service in table {table}")
         for client in "123":
             self.inside(client, "ping", "-4", "-c", "2", "-W", "2", target)
-        self.inside("a", "ping", "-4", "-I", self.loopbacks["a"], "-c", "2", "-W", "2", target)
+        self.inside("a", "ping", "-4", "-I", self.services["a"], "-c", "2", "-W", "2", target)
         print(f"{self.args.mode}: explicit /32, unnumbered relays and client-to-node replies PASS", flush=True)
         for family in (4, 6):
+            rules = json.loads(self.ip("b", f"-{family}", "-j", "-details", "rule", "show").stdout)
+            priorities = {(r["priority"], int(r["table"])) for r in rules if str(r.get("protocol")) == "201"}
+            assert priorities == {(20000, 20001), (20010, 20000)}, rules
             zero = "default"
             for table, peer in ((20001, "b"), (20002, "c")):
                 routes = self.routes("a", family, table, protocol)
@@ -240,22 +262,35 @@ class Network:
                 foreign = {p for p in self.sources[foreign_plan] if (":" in p) == (family == 6)}
                 routes = self.routes(source_node, family, 20000)
                 assert not any(r.get("dst") in foreign for r in routes), routes
-            # The common table on a multi-Domain node must not be copied whole
-            # into both source views, including ordinary return destinations.
-            for plan, foreign_plan in (("p1", "p2"), ("p2", "p1")):
-                foreign = set(self.sources[foreign_plan])
-                assert not any(r.get("dst") in foreign for r in self.routes("d", family, self.tables[plan]))
-        print(f"{self.args.mode}: dual-stack native/NAT clients and restricted forward/return paths PASS", flush=True)
+            for table in (20000, 20001, 20002):
+                routes = self.routes("d", family, table)
+                for prefix in self.sources["p1"] + self.sources["p2"][:2]:
+                    if (":" in prefix) == (family == 6):
+                        assert any(r.get("dst") == prefix and r.get("dev") for r in routes), (table, prefix, routes)
+                assert not any(r.get("type") == "throw" and r.get("dst") != "default" for r in routes)
+                if table == 20000:
+                    assert not any(r.get("dst") == "default" for r in routes)
+            remote = "10.100.4.2" if family == 4 else "fd10:100:4::2"
+            local = "10.100.1.2" if family == 4 else "fd10:100:1::2"
+            for client, addr in (("1", remote), ("3", remote), ("4", local)):
+                wait_for(lambda: self.inside(client, "ping", f"-{family}", "-c", "1", "-W", "1", addr, check=False).returncode == 0,
+                         f"{client} -> {addr}: cross-Domain delivery failed")
+            for selector in (("from", local, "iif", "access1"), ("mark", "20001"), ()):
+                route = json.loads(self.ip("a", "-j", f"-{family}", "route", "get", remote, *selector).stdout)[0]
+                assert route["dev"] == "vl-a-c" and int(route["table"]) == (20001 if selector else 20000), route
+            # A missing early Access path must not send internal packets to the exit.
+            network = self.sources["p1"][0 if family == 4 else 2]
+            self.ip("a", f"-{family}", "rule", "del", "priority", "10000", "to", network)
+            for selector in ((), ("mark", "20001"), ("from", remote, "iif", "vl-a-c"), ("from", local, "iif", "access1")):
+                result = self.ip("a", f"-{family}", "route", "get", local, *selector, check=False)
+                assert result.returncode != 0, (local, selector, result.stdout)
+            self.ip("a", f"-{family}", "rule", "add", "priority", "10000", "to", network, "lookup", "main", "suppress_prefixlength", "0")
+        for table in (20000, 20001, 20002):
+            assert any(r.get("dst") == "fd78:5151::3" and r.get("dev") == "vl-a-c"
+                       for r in self.routes("a", 6, table, 202)), f"missing VFP fallback in {table}"
+        print(f"{self.args.mode}: cross-Domain native/NAT delivery, membership and missing-path guards PASS", flush=True)
         if self.args.mode == "babel":
-            unnumbered = copy.deepcopy(self.configs["d"])
-            del unnumbered["node"]["loopback_address_v4"]
-            self.write("d", unnumbered)
-            self.inside("d", self.args.velvetctl, "reload", "--config", self.root / "d.json")
-            wait_for(lambda: target not in self.ip("d", "-4", "addr", "show", "dev", "vv-loop").stdout
-                     and all(not any(r.get("dst") == target for r in self.routes("a", 4, table, 203))
-                             for table in (20000, 20001, 20002)), "IPv4 Loopback survived withdrawal")
-            wait_for(lambda: self.probe("2", 6) and self.probe("2", 4), "address withdrawal broke forwarding")
-            print("babel: IPv4 Loopback withdrawal preserved dual-stack forwarding PASS", flush=True)
+            self.service_lifecycle()
             removed = copy.deepcopy(self.configs["b"])
             del removed["domains"]["p1"]
             self.write("b", removed)
@@ -263,6 +298,18 @@ class Network:
             def withdrawn():
                 return all(not any(r.get("type", "unicast") == "unicast" and r.get("dst") == "default" for r in self.routes("a", family, 20001, 203)) for family in (4, 6))
             wait_for(withdrawn, "p1 route survived after its only member path was withdrawn")
+
+            def table_retired():
+                for family in ("-4", "-6"):
+                    # Query all tables because an emptied table can cease to exist.
+                    routes = json.loads(self.ip("b", family, "-j", "route", "show", "table", "all").stdout)
+                    rules = json.loads(self.ip("b", family, "-j", "rule", "show").stdout)
+                    if any(str(item.get("table")) == "20001" for item in routes + rules):
+                        return False
+                return True
+
+            wait_for(table_retired, "removed Domain retained selectors or static, Link or Babel routes")
+
             for family in (4, 6):
                 assert not self.probe("1", family) and not self.probe("3", family)
                 assert self.probe("2", family), "unrelated p2 stopped forwarding"
@@ -279,6 +326,51 @@ class Network:
                 for family in (4, 6):
                     wait_for(lambda: self.probe(client, family), "restored p1 did not recover")
             print("babel: Domain removal, no-path termination, p2 continuity and restoration PASS", flush=True)
+
+    def service_lifecycle(self):
+        # C starts without vv-lo. Bring up the same hosts at D and C, then
+        # remove C's local addresses while it is still forwarding toward D.
+        hosts = (("10.250.0.53", 4), ("fd80:5151::53", 6))
+
+        def install(node):
+            for addr, family in hosts:
+                self.ip(node, "addr", "replace", addr + ("/32" if family == 4 else "/128"), "dev", "vv-lo", "noprefixroute")
+
+        def learned(node, tables, present):
+            for addr, family in hosts:
+                for table in tables:
+                    if any(r.get("dst") == addr and r.get("type", "unicast") == "unicast"
+                           for r in self.routes(node, family, table, 203)) != present:
+                        return False
+            return True
+
+        def reachable():
+            return all(self.inside("1", "ping", f"-{family}", "-c", "1", "-W", "1", addr, check=False).returncode == 0
+                       for addr, family in hosts)
+
+        tables = (20000, 20001, 20002)
+        install("d")
+        wait_for(lambda: learned("a", tables, True) and reachable(), "service addresses did not converge")
+        self.ip("c", "link", "add", "vv-lo", "type", "dummy")
+        self.ip("c", "link", "set", "vv-lo", "up")
+        install("c")
+        # Use p2 for traffic delivered at C, which is not a p1 participant.
+        self.ip("d", "link", "set", "vv-lo", "down")
+        wait_for(lambda: learned("a", tables, True) and all(self.inside("2", "ping", f"-{family}", "-c", "1", "-W", "1", addr, check=False).returncode == 0
+                        for addr, family in hosts), "service failover to C failed")
+        self.ip("d", "link", "set", "vv-lo", "up")
+        # Linux can flush global IPv6 addresses when an interface goes down.
+        install("d")
+        for addr, family in hosts:
+            self.ip("c", "addr", "del", addr + ("/32" if family == 4 else "/128"), "dev", "vv-lo")
+        wait_for(lambda: learned("c", (20000, 20002), True) and reachable(), "former origin C did not forward to D")
+        self.ip("d", "link", "delete", "vv-lo")
+        wait_for(lambda: learned("a", tables, False), "service survived deletion of the last interface")
+        self.ip("d", "link", "add", "vv-lo", "type", "dummy")
+        self.ip("d", "link", "set", "vv-lo", "up")
+        install("d")
+        wait_for(lambda: learned("a", tables, True) and reachable(), "interface recreation failed")
+        print("babel: dual-stack service failover, address withdrawal, deletion and recreation PASS", flush=True)
 
     def cleanup(self):
         for node in self.namespaces:

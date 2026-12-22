@@ -285,42 +285,46 @@ func TestValidationRejectsEachInvalidConstraint(t *testing.T) {
 	}
 }
 
-func TestOptionalIPv4Loopback(t *testing.T) {
-	for _, tc := range []struct{ pool, addr, problem string }{
-		{"", "", ""},
-		{"10.80.0.0/24", "", ""},
-		{"10.80.0.0/24", "10.80.0.1", ""},
-		{"10.80.0.0/31", "10.80.0.0", ""},
-		{"10.80.0.7/32", "10.80.0.7", ""},
-		{"", "10.80.0.1", "requires"},
-		{"10.80.0.1/24", "", "canonical"},
-		{"::/64", "", "wrong address family"},
-		{"0.0.0.0/0", "", "reserved"},
-		{"127.0.0.0/8", "", "reserved"},
-		{"169.254.0.0/16", "", "reserved"},
-		{"10.80.0.0/24", "10.80.0.0", "network or broadcast"},
-		{"10.80.0.0/24", "10.80.0.255", "network or broadcast"},
-		{"10.80.0.0/24", "10.81.0.1", "outside"},
-		{"10.80.0.0/24", "fd41::1", "unicast"},
-	} {
-		value := validSpec(t)
-		value.Fabric.LoopbackPrefixV4 = tc.pool
-		value.Node.LoopbackAddressV4 = tc.addr
-		err := value.Validate()
-		if (tc.problem == "") != (err == nil) || err != nil && !strings.Contains(err.Error(), tc.problem) {
-			t.Errorf("%+v: %v", tc, err)
-		}
-	}
+func TestVFPAndCorePrefixes(t *testing.T) {
 	value := validSpec(t)
-	value.Fabric.LoopbackPrefixV4 = "10.80.0.0/24"
-	value.Fabric.LinkPrefixV4 = "10.80.0.0/16"
-	if err := value.Validate(); err == nil || !strings.Contains(err.Error(), "overlaps fabric.link_prefix_v4") {
-		t.Fatalf("overlapping Link pool: %v", err)
+	value.Node.VFPAddress = "fd41::1"
+	value.Fabric.Prefixes = []string{"10.80.0.0/24", "fd80::/64"}
+	value.Fabric.StaticRoutes = Routes{"b": {{Prefix: "10.80.0.1/32"}, {Prefix: "fd80::1/128"}}}
+	if err := value.Validate(); err != nil {
+		t.Fatal(err)
 	}
-	value.Fabric.LinkPrefixV4 = ""
-	value.Domains = map[string]DomainSpec{"test": {SourceTableID: 30001, SourcePrefixes: []string{"10.80.0.0/16"}}}
-	if err := value.Validate(); err == nil || !strings.Contains(err.Error(), "overlaps infrastructure") {
-		t.Fatalf("overlapping Domain: %v", err)
+	for _, tc := range []struct {
+		name   string
+		change func(*NodeSpec)
+	}{
+		{"old-schema", func(s *NodeSpec) { s.APIVersion = "velvet.io/v1alpha2" }},
+		{"missing-vfp", func(s *NodeSpec) { s.Fabric.VFPPrefix = "" }},
+		{"vfp-v4", func(s *NodeSpec) { s.Fabric.VFPPrefix = "10.0.0.0/24" }},
+		{"wrong-family", func(s *NodeSpec) { s.Node.VFPAddress = "10.80.0.1" }},
+		{"outside", func(s *NodeSpec) { s.Node.VFPAddress = "fd80::1" }},
+		{"default", func(s *NodeSpec) { s.Fabric.Prefixes = append(s.Fabric.Prefixes, "0.0.0.0/0") }},
+		{"host-bits", func(s *NodeSpec) { s.Fabric.Prefixes = append(s.Fabric.Prefixes, "fd80::1/64") }},
+		{"overlap-vfp", func(s *NodeSpec) { s.Fabric.Prefixes = append(s.Fabric.Prefixes, "fd41::/64") }},
+		{"overlap-link", func(s *NodeSpec) { s.Fabric.LinkPrefixV4 = "10.80.0.0/16" }},
+		{"overlap-domain", func(s *NodeSpec) {
+			s.Domains = map[string]DomainSpec{"test": {SourceTableID: 30001, SourcePrefixes: []string{"10.80.0.0/16"}}}
+		}},
+		{"vfp-interface", func(s *NodeSpec) { s.Peers[0].InterfaceName = "vv-vfp" }},
+		{"service-interface", func(s *NodeSpec) { s.Peers[0].InterfaceName = "vv-lo" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			v := value
+			v.Peers = append([]Peer(nil), value.Peers...)
+			tc.change(&v)
+			if err := v.Validate(); err == nil {
+				t.Fatal("invalid configuration accepted")
+			}
+		})
+	}
+	for _, legacy := range []string{`{"fabric":{"loopback_prefix_v4":"10.80.0.0/24"}}`, `{"node":{"loopback_address_v6":"fd41::1"}}`} {
+		if _, err := decode([]byte(legacy)); err == nil {
+			t.Error("accepted legacy field", legacy)
+		}
 	}
 }
 
@@ -364,7 +368,7 @@ func validSpec(t *testing.T) NodeSpec {
 	}
 	return NodeSpec{
 		APIVersion: APIVersion, Kind: Kind,
-		Fabric: FabricSpec{PSK: privateKey.String(), LoopbackPrefixV6: "fd41::/48"},
+		Fabric: FabricSpec{PSK: privateKey.String(), VFPPrefix: "fd41::/48"},
 		Node:   Node{UID: NodeUID{Name: "alpha", UUID: uuid.NewString()}, PrivateKey: privateKey.String()},
 		Peers:  []Peer{{Name: "b", PublicKey: peerKey.PublicKey().String(), Endpoints: []string{"192.0.2.2:51002"}}},
 	}

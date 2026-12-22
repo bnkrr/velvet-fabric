@@ -104,6 +104,8 @@ class Access:
             r.ip(owner, 'link', 'set', 'access0', 'up')
         for f, prefix in ((4, '10.60.0.0/16'), (6, 'fd30:60::/32')):
             r.ip(peer, f'-{f}', 'route', 'add', prefix, 'dev', 'access0')
+            r.ip(node, f'-{f}', 'rule', 'add', 'priority', '10000', 'to', source_prefix(node, f),
+                 'lookup', 'main', 'suppress_prefixlength', '0')
         r.ip(node, 'link', 'add', 'service0', 'type', 'dummy')
         for f in (4, 6):
             r.ip(node, f'-{f}', 'address', 'add', service_prefix(node, f), 'dev', 'service0')

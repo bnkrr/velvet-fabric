@@ -173,6 +173,7 @@ func TestAdjacentInfrastructureIsAvailableAtSourceTableEntry(t *testing.T) {
 	state := &reconcile.DesiredState{FabricTableID: 20000, LoopbackV6: netip.MustParseAddr("fd78::1"), Rules: []reconcile.RulePlan{
 		{TableID: 100, Source: netip.MustParsePrefix("10.100.1.0/24")},
 		{TableID: 100, Source: netip.MustParsePrefix("10.100.2.0/24")},
+		{TableID: 100, Source: netip.MustParsePrefix("fd10::/64")},
 	}}
 	routes := materializedLinkRoutes(state, 7, []netip.Prefix{netip.MustParsePrefix("10.240.0.0/30")}, []netip.Addr{netip.MustParseAddr("fd78::2")})
 	if len(routes) != 4 {
@@ -441,5 +442,21 @@ func TestForwardingWritesOnlyWhenNeeded(t *testing.T) {
 	}
 	if err := ensureForwarding([]string{filepath.Join(dir, "missing")}); err == nil {
 		t.Fatal("missing sysctl accepted")
+	}
+}
+
+func TestOwnedDummyCleanup(t *testing.T) {
+	for _, tc := range []struct {
+		name, alias string
+		owned       bool
+	}{
+		{"vv-loop", "velvet:loopback:local", true}, {"vv-vfp", "velvet:vfp:local", true},
+		{"vv-lo", "velvet:loopback:local", false}, {"vv-lo", "velvet:vfp:local", false},
+		{"vv-loop", "velvet:loopback:other", false}, {"foreign", "velvet:other", false},
+	} {
+		dummy := &netlink.Dummy{LinkAttrs: netlink.LinkAttrs{Name: tc.name, Alias: tc.alias}}
+		if ownedNodeInterface(dummy, "local") != tc.owned {
+			t.Error(tc)
+		}
 	}
 }
