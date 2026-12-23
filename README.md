@@ -226,10 +226,28 @@ sudo ip address add fd80:abcd::1/128 dev vv-lo noprefixroute
 Managed Babel redistributes usable addresses on `vv-vfp` and `vv-lo` as
 individual host routes, subject to prefix policy. Neither interface forms
 adjacencies. Services may use Core ranges or loaded Domain source ranges.
-For anycast, assign the same host address on multiple nodes and remove it
-locally when a service fails. Taking the interface down or deleting it
-withdraws its addresses. With Babel disabled, configure static paths to
-remote hosts. Use an explicit source for connections requiring a service
+On `vv-lo`, each address sets its own origin metric through Linux
+`ip address ... metric` (`IFA_RT_PRIORITY`). An omitted metric on a new
+address gives zero. Babel skips values above 65534.
+
+For anycast, assign the same host address on multiple nodes. A service can
+raise its metric while degraded, then restore it without removing the address
+or reloading Fabric. For example, use 2048 during degradation and 1 on recovery.
+
+```sh
+sudo ip address replace 10.250.0.53/32 dev vv-lo metric 2048 noprefixroute
+sudo ip address replace 10.250.0.53/32 dev vv-lo metric 1 noprefixroute
+```
+
+Use a positive recovery metric for both families. Linux can retain the old
+IPv6 metric when replacing an address with metric zero. Keep any lease
+lifetimes and flags on each replacement. A higher metric lets other nodes
+prefer an alternate path. The local node still accepts traffic for the
+address. Remove it on failure to allow forwarding to another node.
+Taking the interface down or deleting it withdraws its addresses.
+
+With Babel disabled, configure static paths to remote hosts.
+Use an explicit source for connections requiring a service
 address, for example `ping -I 10.250.0.1 10.250.0.2`. Linux may otherwise choose
 an underlay address on either static or learned routes.
 
@@ -482,8 +500,10 @@ The `babel` section is optional. When present, `enabled` is required and
 }
 ```
 
-When enabled, `velvetd` generates and validates a strict `babel-rs`
-configuration with address redistribution on both dummy interfaces. It attaches to
+When enabled, `velvetd` computes admitted Links, origins and route filters
+from NodeSpec and live Link state. It renders the
+[embedded TOML template](internal/babel/babel.toml.tmpl), validates the result
+with `babel-rs check` and atomically replaces the generated file. It attaches to
 one independent Babel daemon and synchronizes configuration as Links change.
 Fabric stopping or losing its control connection does not stop Babel. The
 packaged systemd units restart each daemon independently; direct invocation
@@ -495,9 +515,10 @@ The integration targets the exact Babel commit in `tests/babel-revision`. Config
 `/run/velvet-babel/<uuid>/babel-rs.ctl`. Configured static interfaces and committed
 automatic interfaces enter Babel; tentative automatic interfaces do not.
 Control-session loss preserves admission; deleting a Link removes admission.
-Generated wired cost is 96 and automatic Loopback origins have metric zero,
+Generated wired cost is 96 and `vv-vfp` origins have metric zero,
 leaving the priority gap needed by neighbor fallbacks. Domain announcements
-retain their configured metric range.
+retain their configured metric range. Babel monitors `vv-lo` addresses and
+their metrics directly.
 
 Within the same table and prefix, explicit static routes precede finite Babel
 routes, then automatic neighbor loopback fallback routes (priority 131008),
@@ -509,8 +530,9 @@ by interface name. Each Link retains its own subnet routes. Removing the chosen
 Link or revoking its adjacency lets another committed Link take over; control
 session loss alone preserves the choice.
 
-Fabric uses interface address redistribution introduced in Babel 0.8.5.
-CI and the VM wrappers build Babel 0.8.5 at the exact commit in
+Managed routing requires `metric = "address"` support in `[[redistribute]]`,
+introduced in [babel-rs 0.8.6](https://github.com/bnkrr/babel-rs/releases/tag/v0.8.6).
+CI and the VM wrappers build the exact Babel commit in
 [`tests/babel-revision`](tests/babel-revision). This build supports failover
 between exits advertising the same prefix, sequence recovery after a crash,
 and bounded file logging when Fabric launches Babel directly.

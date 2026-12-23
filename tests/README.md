@@ -96,10 +96,10 @@ Babel commit in `tests/babel-revision`. The network namespace and systemd CI job
 run `scripts/build-local.py --babel-source pinned` to build the same static musl
 Babel used in local bundles. VM wrappers default to the native musl target
 and that same commit. `VELVET_BABEL_SOURCE=working-tree` explicitly tests paired development
-changes. Fabric 0.9.0 tests against Babel 0.8.5, including its independent
-protocol policies, export filters, FIB recovery configuration and status API.
-`manager_test.go` covers the structured `[[interfaces]]`/`match` configuration, static names and dynamic
-interface patterns, explicit wired policy, top-level shutdown budget, origins
+changes. The pinned build supports per-address redistribution metrics, independent
+protocol policies, export filters, FIB recovery configuration and the status API.
+`manager_test.go` covers the embedded TOML template, static names and dynamic
+interface patterns, wired policy, VFP and service metrics, shutdown budget, origins
 and explicit protocol policies independent of per-view source/destination
 filters. The real netns suites exercise Babel's own config validator,
 control readiness/reload, interface attachment, route export and restart.
@@ -131,7 +131,9 @@ a nonmember exists; p2 uses the short path. Independent dual-stack clients
 exercise native and pre-SNAT fwmark Access through the same default exit.
 The tests check bidirectional traffic across Domains, shared return routes,
 nonmember exclusion and fail-closed behavior when local delivery is absent.
-The Babel variant also checks redistribution on `vv-lo`, dual-stack anycast,
+The Babel variant also checks redistribution on `vv-lo`. Raising the dual-stack
+anycast metrics at C shifts all three views at A to the longer path via B and E
+to D. Restoring the metrics brings traffic back to C. The suite checks address
 withdrawal and recovery after interface recreation. It removes a Domain on
 the only p1 transit path, verifies
 finite-route withdrawal and no-path termination while p2 remains usable (Babel

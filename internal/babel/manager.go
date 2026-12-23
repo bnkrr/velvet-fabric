@@ -9,16 +9,12 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
-	"path"
 	"path/filepath"
 	"slices"
-	"sort"
-	"strconv"
 	"sync"
 	"time"
 
 	"github.com/velvet-fabric/velvet-fabric/internal/reconcile"
-	"github.com/velvet-fabric/velvet-fabric/internal/spec"
 )
 
 // Match the generated daemon budget; forced stop leaves one second of margin.
@@ -199,7 +195,11 @@ func (m *Manager) runOnce(ctx context.Context) error {
 
 // CheckConfig validates the generated configuration without touching instance state.
 func CheckConfig(ctx context.Context, plan *reconcile.BabelPlan) error {
-	return checkConfig(ctx, plan.Executable, "", Render(plan, nil))
+	data, err := Render(plan, nil)
+	if err != nil {
+		return err
+	}
+	return checkConfig(ctx, plan.Executable, "", data)
 }
 
 func checkConfig(ctx context.Context, command, directory string, data []byte) error {
@@ -273,141 +273,12 @@ func (m *Manager) prepare() ([]byte, string, error) {
 		}
 	}
 	m.mu.Unlock()
-	data := Render(&plan, linkOrigins)
+	data, err := Render(&plan, linkOrigins)
+	if err != nil {
+		return nil, "", err
+	}
 	digest := fmt.Sprintf("%x", sha256.Sum256(data))
 	return data, digest, nil
-}
-
-func Render(plan *reconcile.BabelPlan, linkOrigins map[string][]netip.Prefix) []byte {
-	interfaces := append([]string(nil), plan.Interfaces...)
-	var admitted []string
-	for name := range linkOrigins {
-		matched := false
-		for _, pattern := range interfaces {
-			if ok, _ := path.Match(pattern, name); ok {
-				matched = true
-				break
-			}
-		}
-		if !matched {
-			admitted = append(admitted, name)
-		}
-	}
-	sort.Strings(admitted)
-	interfaces = append(interfaces, admitted...)
-	if len(interfaces) == 0 {
-		// Older Babel versions require a nonempty selector. This literal
-		// exceeds Linux's 15-byte interface-name limit, so it cannot admit a device.
-		interfaces = []string{"velvet-no-active-links"}
-	}
-
-	origins := append([]reconcile.BabelOrigin(nil), plan.Origins...)
-	for _, prefixes := range linkOrigins {
-		for _, prefix := range normalizePrefixes(prefixes) {
-			origins = append(origins, reconcile.BabelOrigin{Destination: prefix.Masked()})
-		}
-	}
-	origins = uniqueOrigins(origins)
-	sort.Slice(origins, func(i, j int) bool {
-		left := origins[i].Destination.String() + "|" + origins[i].Source.String()
-		right := origins[j].Destination.String() + "|" + origins[j].Source.String()
-		return left < right
-	})
-
-	var output bytes.Buffer
-	fmt.Fprintf(&output, "state_file = %s\n", strconv.Quote(plan.StatePath))
-	fmt.Fprintf(&output, "shutdown_timeout_ms = %d\n\n", daemonShutdownTimeout.Milliseconds())
-	output.WriteString("[[interfaces]]\nmatch = [")
-	for i, name := range interfaces {
-		if i != 0 {
-			output.WriteString(", ")
-		}
-		output.WriteString(strconv.Quote(name))
-	}
-	output.WriteString("]\nlink_type = \"wired\"\n\n")
-	output.WriteString("[interfaces.metric]\ntype = \"wired\"\nnominal_cost = 96\n\n")
-	// Address sources are independent of the set of admitted Babel Links.
-	fmt.Fprintf(&output, "[[redistribute]]\ninterfaces = [%q, %q]\nmetric = 0\n\n", spec.VFPInterface, spec.ServiceInterface)
-	for _, origin := range origins {
-		output.WriteString("[[origins]]\n")
-		fmt.Fprintf(&output, "destination = %s\n", strconv.Quote(origin.Destination.String()))
-		if origin.Source.IsValid() {
-			fmt.Fprintf(&output, "source = %s\n", strconv.Quote(origin.Source.String()))
-		}
-		fmt.Fprintf(&output, "metric = %d\n\n", origin.Metric)
-	}
-	// Protocol participation is explicit and independent of table installation.
-	writeRouteFilter(&output, "policy.import", plan.ImportPrefixes, plan.ImportSources)
-	writeRouteFilter(&output, "policy.announce", plan.ImportPrefixes, plan.ImportSources)
-	output.WriteString("[export]\n")
-	fmt.Fprintf(&output, "protocol = %d\n", plan.Protocol)
-	fmt.Fprintf(&output, "device_only = %t\n", plan.DeviceOnly)
-	fmt.Fprintf(&output, "manage_rules = %t\n\n", plan.ManageRules)
-	for _, view := range plan.Views {
-		output.WriteString("[[export.views]]\n")
-		fmt.Fprintf(&output, "table = %d\n", view.TableID)
-		var sources []netip.Prefix
-		if view.Source.IsValid() {
-			fmt.Fprintf(&output, "source = %s\n", strconv.Quote(view.Source.String()))
-			fmt.Fprintf(&output, "rule_priority = %d\n", view.RulePriority)
-			sources = []netip.Prefix{view.Source}
-		}
-		writeRouteFilter(&output, "export.views.filter", view.ReturnPrefixes, sources)
-	}
-	return output.Bytes()
-}
-
-// Business scopes compile to Babel's generic source/destination match rules.
-func writeRouteFilter(output *bytes.Buffer, path string, returns, sources []netip.Prefix) {
-	fmt.Fprintf(output, "[%s]\ndefault = \"deny\"\n", path)
-	for _, prefix := range normalizePrefixes(returns) {
-		zero := "::/0"
-		if prefix.Addr().Is4() {
-			zero = "0.0.0.0/0"
-		}
-		fmt.Fprintf(output, "[[%s.rules]]\naction = \"allow\"\nsource = { prefix = %s, match = \"exact\" }\ndestination = { prefix = %s, match = \"within\" }\n", path, strconv.Quote(zero), strconv.Quote(prefix.String()))
-	}
-	for _, source := range normalizePrefixes(sources) {
-		fmt.Fprintf(output, "[[%s.rules]]\naction = \"allow\"\nsource = { prefix = %s, match = \"exact\" }\n", path, strconv.Quote(source.String()))
-	}
-	output.WriteByte('\n')
-}
-
-func normalizePrefixes(prefixes []netip.Prefix) []netip.Prefix {
-	seen := make(map[netip.Prefix]struct{})
-	var result []netip.Prefix
-	for _, prefix := range prefixes {
-		if !prefix.IsValid() || prefix.Addr().IsLinkLocalUnicast() {
-			continue
-		}
-		prefix = prefix.Masked()
-		if _, exists := seen[prefix]; exists {
-			continue
-		}
-		seen[prefix] = struct{}{}
-		result = append(result, prefix)
-	}
-	sort.Slice(result, func(i, j int) bool { return result[i].String() < result[j].String() })
-	return result
-}
-
-func uniqueOrigins(values []reconcile.BabelOrigin) []reconcile.BabelOrigin {
-	type key struct{ destination, source netip.Prefix }
-	seen := make(map[key]struct{})
-	var result []reconcile.BabelOrigin
-	for _, value := range values {
-		value.Destination = value.Destination.Masked()
-		if value.Source.IsValid() {
-			value.Source = value.Source.Masked()
-		}
-		item := key{value.Destination, value.Source}
-		if _, exists := seen[item]; exists {
-			continue
-		}
-		seen[item] = struct{}{}
-		result = append(result, value)
-	}
-	return result
 }
 
 func resolveExecutable(value string) (string, error) {

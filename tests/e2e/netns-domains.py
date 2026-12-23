@@ -332,9 +332,10 @@ class Network:
         # remove C's local addresses while it is still forwarding toward D.
         hosts = (("10.250.0.53", 4), ("fd80:5151::53", 6))
 
-        def install(node):
+        def install(node, metric=1):
             for addr, family in hosts:
-                self.ip(node, "addr", "replace", addr + ("/32" if family == 4 else "/128"), "dev", "vv-lo", "noprefixroute")
+                self.ip(node, "addr", "replace", addr + ("/32" if family == 4 else "/128"),
+                        "dev", "vv-lo", "metric", metric, "noprefixroute")
 
         def learned(node, tables, present):
             for addr, family in hosts:
@@ -344,9 +345,14 @@ class Network:
                         return False
             return True
 
-        def reachable():
-            return all(self.inside("1", "ping", f"-{family}", "-c", "1", "-W", "1", addr, check=False).returncode == 0
+        def reachable(client="1"):
+            return all(self.inside(client, "ping", f"-{family}", "-c", "1", "-W", "1", addr, check=False).returncode == 0
                        for addr, family in hosts)
+
+        def via(peer):
+            return all(any(r.get("dst") == addr and r.get("dev") == f"vl-a-{peer}"
+                           for r in self.routes("a", family, table, 203))
+                       for addr, family in hosts for table in tables)
 
         tables = (20000, 20001, 20002)
         install("d")
@@ -354,10 +360,17 @@ class Network:
         self.ip("c", "link", "add", "vv-lo", "type", "dummy")
         self.ip("c", "link", "set", "vv-lo", "up")
         install("c")
+        # C keeps both addresses while degraded. A must prefer the longer
+        # path through B and E to D, then return to C on a metric-only change.
+        wait_for(lambda: via("c") and reachable("2"), "nearby service at C unavailable")
+        install("c", 2048)
+        wait_for(lambda: via("b") and reachable(), "degraded C still preferred to D")
+        install("c", 1)
+        wait_for(lambda: via("c") and reachable("2"), "service did not return to recovered C")
+        print("babel: dual-stack anycast metric changes across all views PASS", flush=True)
         # Use p2 for traffic delivered at C, which is not a p1 participant.
         self.ip("d", "link", "set", "vv-lo", "down")
-        wait_for(lambda: learned("a", tables, True) and all(self.inside("2", "ping", f"-{family}", "-c", "1", "-W", "1", addr, check=False).returncode == 0
-                        for addr, family in hosts), "service failover to C failed")
+        wait_for(lambda: learned("a", tables, True) and reachable("2"), "service failover to C failed")
         self.ip("d", "link", "set", "vv-lo", "up")
         # Linux can flush global IPv6 addresses when an interface goes down.
         install("d")

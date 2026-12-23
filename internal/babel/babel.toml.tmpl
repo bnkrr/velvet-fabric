@@ -1,0 +1,55 @@
+state_file = {{quote .Plan.StatePath}}
+shutdown_timeout_ms = {{.ShutdownTimeoutMS}}
+
+[[interfaces]]
+match = [{{range $i, $name := .Interfaces}}{{if $i}}, {{end}}{{quote $name}}{{end}}]
+link_type = "wired"
+
+[interfaces.metric]
+type = "wired"
+nominal_cost = 96
+
+[[redistribute]]
+interfaces = [{{quote .VFPInterface}}]
+metric = 0
+
+[[redistribute]]
+interfaces = [{{quote .ServiceInterface}}]
+metric = "address"
+{{range .Origins}}
+[[origins]]
+destination = "{{.Destination}}"
+{{- if .Source.IsValid}}
+source = "{{.Source}}"
+{{- end}}
+metric = {{.Metric}}
+{{end}}
+{{template "filter" .Import}}
+
+{{template "filter" .Announce}}
+
+[export]
+protocol = {{.Plan.Protocol}}
+device_only = {{.Plan.DeviceOnly}}
+manage_rules = {{.Plan.ManageRules}}
+{{range .Views}}
+[[export.views]]
+table = {{.TableID}}
+{{- if .Source.IsValid}}
+source = "{{.Source}}"
+rule_priority = {{.RulePriority}}
+{{- end}}
+{{template "filter" .Filter}}
+{{end}}
+{{- define "filter" -}}
+[{{.Path}}]
+default = "deny"
+{{- range .Rules}}
+[[{{$.Path}}.rules]]
+action = "allow"
+source = { prefix = "{{.Source}}", match = "exact" }
+{{- if .Destination}}
+destination = { prefix = "{{.Destination}}", match = "within" }
+{{- end}}
+{{- end}}
+{{- end}}

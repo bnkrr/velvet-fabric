@@ -9,25 +9,41 @@ import (
 	"github.com/velvet-fabric/velvet-fabric/internal/reconcile"
 )
 
+func renderConfig(t *testing.T, plan *reconcile.BabelPlan, links map[string][]netip.Prefix) string {
+	t.Helper()
+	data, err := Render(plan, links)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
 func TestRenderManagedConfig(t *testing.T) {
 	plan := &reconcile.BabelPlan{
-		StatePath: "/tmp/state", Interfaces: []string{"vl-a-b", "vl-a-c"},
+		StatePath: "/tmp/\\state\"\t\a\x7f", Interfaces: []string{"vl-a-b", "vl-a-c"},
 		Protocol: 203, DeviceOnly: true, ManageRules: false,
-		Origins: []reconcile.BabelOrigin{{Destination: netip.MustParsePrefix("fd78::1/128")}},
+		Origins: []reconcile.BabelOrigin{
+			{Destination: netip.MustParsePrefix("fd78::1/128")},
+			{Destination: netip.MustParsePrefix("::/0"), Source: netip.MustParsePrefix("fd78::/64"), Metric: 20},
+		},
 		Views: []reconcile.BabelView{
 			{TableID: 20000},
 			{TableID: 20001, Source: netip.MustParsePrefix("10.0.0.0/8"), RulePriority: 20000},
 		},
 	}
-	data := string(Render(plan, map[string][]netip.Prefix{
+	data := renderConfig(t, plan, map[string][]netip.Prefix{
 		"vl-a-b": {netip.MustParsePrefix("10.240.0.1/30"), netip.MustParsePrefix("fe80::1/64")},
-	}))
+	})
 	for _, expected := range []string{
+		`state_file = "/tmp/\\state\"\t\u0007\u007f"`,
 		"shutdown_timeout_ms = 5000\n\n[[interfaces]]",
 		"[[interfaces]]\nmatch = [\"vl-a-b\", \"vl-a-c\"]\nlink_type = \"wired\"",
 		`destination = "10.240.0.0/30"`,
 		`destination = "fd78::1/128"`,
-		"[[redistribute]]\ninterfaces = [\"vv-vfp\", \"vv-lo\"]\nmetric = 0",
+		"[[redistribute]]\ninterfaces = [\"vv-vfp\"]\nmetric = 0",
+		"[[redistribute]]\ninterfaces = [\"vv-lo\"]\nmetric = \"address\"",
+		"[interfaces.metric]\ntype = \"wired\"\nnominal_cost = 96",
+		"destination = \"::/0\"\nsource = \"fd78::/64\"\nmetric = 20",
 		"manage_rules = false",
 		"table = 20001",
 		`source = "10.0.0.0/8"`,
@@ -50,7 +66,7 @@ func TestProtocolAdmissionDoesNotDependOnTableFilters(t *testing.T) {
 		ImportSources:  []netip.Prefix{first},
 		Views:          []reconcile.BabelView{{TableID: 201, ReturnPrefixes: []netip.Prefix{first}}},
 	}
-	before := string(Render(plan, nil))
+	before := renderConfig(t, plan, nil)
 	for _, field := range []string{
 		"[policy.import]\ndefault = \"deny\"",
 		"[policy.announce]\ndefault = \"deny\"",
@@ -67,7 +83,7 @@ func TestProtocolAdmissionDoesNotDependOnTableFilters(t *testing.T) {
 		t.Fatal("obsolete Babel-specific whitelist emitted")
 	}
 	plan.Views[0].ReturnPrefixes = []netip.Prefix{second}
-	after := string(Render(plan, nil))
+	after := renderConfig(t, plan, nil)
 	if strings.SplitN(before, "[export]", 2)[0] != strings.SplitN(after, "[export]", 2)[0] {
 		t.Fatal("table filter changed protocol participation")
 	}

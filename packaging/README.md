@@ -11,9 +11,10 @@ sudo install -m 0644 packaging/systemd/*.service packaging/systemd/*.timer /etc/
 sudo install -D -m 0755 packaging/systemd/velvet-babel-supervisor /usr/libexec/velvet-babel-supervisor
 ```
 
-For dynamic routing, install Babel 0.8.5 separately and set `babel.executable`
-in NodeSpec to its absolute installed path. The matching Fabric source tree
-records the tested Babel commit in `tests/babel-revision`. Fabric's packaged
+For dynamic routing, install [babel-rs 0.8.6](https://github.com/bnkrr/babel-rs/releases/tag/v0.8.6) separately and set
+`babel.executable` in NodeSpec to its absolute installed path. The embedded
+template requires `metric = "address"` support. Use the Babel commit pinned
+by the matching Fabric source tree in `tests/babel-revision`. Fabric's packaged
 unit manages an independent `velvet-babel@<node-uuid>.service`. Leave the
 standalone `babel-rs.service` disabled in that network namespace.
 

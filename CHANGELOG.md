@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.9.1
+
+- Render managed Babel configuration from an embedded TOML template. Keep
+  `vv-vfp` at metric zero and track the Linux address metric on `vv-lo`.
+  Services can raise the cost of an anycast address without withdrawing
+  the address or reloading Fabric.
+
+**Upgrade and rollback.** For managed routing, install
+[babel-rs 0.8.6](https://github.com/bnkrr/babel-rs/releases/tag/v0.8.6)
+before upgrading Fabric. Older Babel versions cannot parse the generated
+`metric = "address"` setting. NodeSpec and VFP are unchanged. To roll back,
+restore Fabric 0.9.0 and its generated configuration before downgrading Babel.
+The older template sets a fixed cost of zero on both interfaces.
+
 ## 0.9.0
 
 - Adopt NodeSpec `velvet.io/v1alpha3`. Use `fabric.vfp_prefix` and optional
